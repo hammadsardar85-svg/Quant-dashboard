@@ -93,7 +93,14 @@ def _snap(source, ok=True):
     async def fn(client):
         if not ok:
             return SpotSnapshot.unavailable(source, "down")
-        return SpotSnapshot(source=source, last=1.0, frames={"1h": pd.DataFrame()})
+        candles = pd.DataFrame({
+            "timestamp": [0, 900_000, 1_800_000],
+            "open": [1.0, 1.0, 1.0], "high": [1.1, 1.1, 1.1],
+            "low": [0.9, 0.9, 0.9], "close": [1.0, 1.0, 1.0],
+            "volume": [1.0, 1.0, 1.0],
+        })
+        return SpotSnapshot(source=source, last=1.0,
+                            frames={"1h": pd.DataFrame(), "15m": candles})
     return fn
 
 
@@ -101,6 +108,48 @@ def test_the_perp_is_read_first(monkeypatch):
     monkeypatch.setattr(spot, "fetch_gate_candles", _snap(gc.SOURCE))
     monkeypatch.setattr(spot, "fetch_kraken", _snap("kraken"))
     assert asyncio.run(spot.fetch_spot_chain(None)).source == gc.SOURCE
+
+
+def test_available_feed_without_15m_bars_falls_back(monkeypatch):
+    async def incomplete(client):
+        return SpotSnapshot(source=gc.SOURCE, last=1.0,
+                            frames={"1h": pd.DataFrame()})
+
+    monkeypatch.setattr(spot, "fetch_gate_candles", incomplete)
+    monkeypatch.setattr(spot, "fetch_kraken", _snap("kraken"))
+    monkeypatch.setattr(spot, "fetch_gemini_spot", _snap("gemini", ok=False))
+
+    snapshot = asyncio.run(spot.fetch_spot_chain(None))
+
+    assert snapshot.available and snapshot.source == "kraken"
+    assert len(snapshot.frames["15m"]) >= 3
+
+
+def test_fallback_feed_builds_available_current_hour_forecast(monkeypatch):
+    from tests.test_qf_horizons import _market
+    from core import qf_horizons
+
+    market = _market()
+
+    async def incomplete(client):
+        return SpotSnapshot(source=gc.SOURCE, last=market.spot.last,
+                            frames={"1h": market.spot.frames["1h"]})
+
+    async def fallback(client):
+        return market.spot
+
+    monkeypatch.setattr(spot, "fetch_gate_candles", incomplete)
+    monkeypatch.setattr(spot, "fetch_kraken", fallback)
+    monkeypatch.setattr(spot, "fetch_gemini_spot", _snap("gemini", ok=False))
+
+    selected_spot = asyncio.run(spot.fetch_spot_chain(None))
+    selected_market = market.model_copy(update={"spot": selected_spot})
+    latest_15m = int(selected_spot.frames["15m"]["timestamp"].iloc[-1])
+    now_ms = latest_15m + 20 * 60_000
+    sim = qf_horizons.build_horizon("1h", selected_market, now_ms)
+
+    assert selected_spot.source == "fixture"
+    assert sim["available"] is True, sim.get("reason")
 
 
 def test_spot_is_the_fallback_and_says_so(monkeypatch):

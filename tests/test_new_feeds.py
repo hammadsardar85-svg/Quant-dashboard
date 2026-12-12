@@ -48,7 +48,14 @@ def test_spot_chain_falls_back_to_gemini(monkeypatch):
         return SpotSnapshot.unavailable("kraken", "dns")
 
     async def g(client):
-        return SpotSnapshot(source="gemini", last=1.0, frames={"1h": pd.DataFrame()})
+        candles = pd.DataFrame({
+            "timestamp": [0, 900_000, 1_800_000],
+            "open": [1.0, 1.0, 1.0], "high": [1.1, 1.1, 1.1],
+            "low": [0.9, 0.9, 0.9], "close": [1.0, 1.0, 1.0],
+            "volume": [1.0, 1.0, 1.0],
+        })
+        return SpotSnapshot(source="gemini", last=1.0,
+                            frames={"1h": pd.DataFrame(), "15m": candles})
 
     async def gate(client):
         return SpotSnapshot.unavailable("gate.io BTC_USDT perp", "down")

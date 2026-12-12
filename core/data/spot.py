@@ -113,6 +113,13 @@ async def fetch_spot_chain(client: httpx.AsyncClient) -> SpotSnapshot:
     for fn in (fetch_gate_candles, fetch_kraken, fetch_gemini_spot):
         s = await fn(client)
         if s.available:
-            return s.model_copy(update={"frames": with_derived_frames(s.frames)})
+            bars = (s.frames or {}).get("15m")
+            required_columns = {"timestamp", "open", "high", "low", "close"}
+            if (bars is not None and len(bars) >= 3
+                    and required_columns.issubset(bars.columns)):
+                return s.model_copy(update={"frames": with_derived_frames(s.frames)})
+            errors.append(
+                f"{s.source}: missing at least 3 valid 15m candles required for 1h/4h forecasts")
+            continue
         errors.append(f"{s.source}: {s.error}")
     return SpotSnapshot.unavailable("gate,kraken,gemini", " | ".join(errors))

@@ -657,6 +657,43 @@ def test_new_daily_plan_syncs_to_the_active_1d_horizon(tmp_path, monkeypatch):
     store.close()
 
 
+def test_aligning_existing_range_plan_persists_directional_regime(tmp_path):
+    from core import qf_horizons
+
+    store = Store(tmp_path / "s.sqlite")
+    market = _M(hourly(800, DAY0 - 800 * H, seed=4))
+    now_ms = DAY0 + 60_000
+    h1 = market.spot.frames["1h"]
+    plan = qf.build_plan(h1, now_ms, DAY0 + qf.DAY_MS, float(market.spot.last),
+                         force_neutral=True)
+    assert plan["regime"] == "neutral"
+    plan.pop("preflight_override", None)
+    plan["preflight"] = {}
+    plan["backtest"] = {}
+    plan_id = store.put_qf_plan(plan)
+    opened, closed = qf_horizons.window_bounds("1d", now_ms)
+    horizon_sim = {
+        "available": True, "directional_regime": "bearish",
+        "exact_target_price": 45_753.0,
+        "exact_target_time_ms": closed,
+        "exact_target_time_pkt": "05:00 PKT",
+        "projected_high": {"price": float(market.spot.last), "t_ms": now_ms},
+        "projected_low": {"price": 45_753.0, "t_ms": closed},
+        "invalidation": {"above": float(market.spot.last) * 1.03},
+    }
+    store.put_qf_horizon_plan("1d", opened, closed, now_ms, 0, horizon_sim,
+                              status="SCENARIO A ACTIVE")
+
+    qa.run(store, market, now_ms)
+
+    row = store.qf_plans(DAY0)[0]
+    assert row["id"] == plan_id
+    assert row["regime"] == "bearish"
+    assert row["payload"]["regime"] == "bearish"
+    assert row["payload"]["projected_candles"][-1]["close"] == 45_753.0
+    store.close()
+
+
 def test_an_active_4h_trap_forces_the_day_neutral_and_the_wire_says_so(tmp_path):
     """Pre-flight (Hammad, 28 Oct): an engineered trap active on the 4h overrides the lean; the top line of
     the plan and the bot's message carry the Trap Agent's word for it."""

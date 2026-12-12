@@ -525,18 +525,23 @@ def test_daily_master_plan_aligns_to_active_directional_1d_plan():
 
 def test_aligned_daily_bias_is_read_only_and_controls_timeline_confluence_labels():
     from core import quant_forecast as qf
+    from core import qf_tree
 
     plan = _daily_plan()
     start = plan["created_ms"]
+    plan["regime"] = "neutral"
+    plan["directional_regime"] = "RANGE"
     plan["hours"] = [
-        {"t_ms": start + (index + 1) * HOUR, "phase": "normal",
+        {"t_ms": start + (index + 1) * HOUR,
+         "phase": "normal" if index < 8 else "chop" if index < 16 else "expansion",
          "sigma_pct": 0.1, "sigma_full_pct": 0.2, "median": 100.0,
          "mult": 1.0}
         for index in range(24)
     ]
     plan["projected_candles"] = [
         {"t_ms": start + (index + 1) * HOUR, "open": 100.0, "high": 100.2,
-         "low": 99.8, "close": 100.0}
+         "low": 99.8, "close": 100.0,
+         "phase": "normal" if index < 8 else "chop" if index < 16 else "expansion"}
         for index in range(24)
     ]
     original = json.loads(json.dumps(plan))
@@ -551,6 +556,10 @@ def test_aligned_daily_bias_is_read_only_and_controls_timeline_confluence_labels
     displayed = json.loads(json.dumps(plan))
     assert qf.align_plan_to_horizon(displayed, sim)
     assert plan == original
+    nodes = qf_tree.timeline_tree(displayed, start)
+    assert len(nodes) == 3
+    assert [node["window_direction"] for node in nodes] == ["BEARISH"] * 3
+    assert all("Price projected to move from" in node["path_text"] for node in nodes)
     rendered = panels.qf_timeline_html(displayed, start + HOUR)
     assert "Confluence direction:</strong> BEARISH" in rendered
     assert "Confluence direction:</strong> RANGE" not in rendered

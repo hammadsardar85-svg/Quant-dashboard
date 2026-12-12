@@ -91,9 +91,39 @@ def test_worker_cycle_backfills_the_missing_active_hour_mid_hour(monkeypatch):
 
     result = worker.one_pass(store, now_ms=now_ms, market=market)
 
+    for horizon in ("1h", "4h", "1d", "1w", "1M"):
+        horizon_open, _ = qf_horizons.window_bounds(horizon, now_ms)
+        row = store.qf_horizon_plan(horizon, horizon_open)
+        assert row is not None
+        assert row["payload"].get("available")
+    assert row is not None
+    hour_row = store.qf_horizon_plan("1h", opened)
+    assert hour_row is not None and hour_row["status"] in (
+        "SCENARIO A ACTIVE", "SCENARIO B ACTIVE")
+    assert hour_row["window_close_ms"] > now_ms
+    assert not any("horizon audit" in problem for problem in result.problems), result.problems
+    store.close()
+
+
+def test_worker_rebuilds_an_unavailable_current_horizon(monkeypatch):
+    from core import qf_horizons
+    from tests.test_qf_horizons import _market
+
+    market = _market()
+    latest_15m = int(market.spot.frames["15m"]["timestamp"].iloc[-1])
+    now_ms = latest_15m + 20 * 60_000
+    opened, closed = qf_horizons.window_bounds("1h", now_ms)
+    store = Store(":memory:")
+    store.put_qf_horizon_plan(
+        "1h", opened, closed, now_ms, 0, {"available": False},
+        status="SCENARIO A ACTIVE")
+    monkeypatch.setattr(worker, "_offline", lambda: True)
+
+    result = worker.one_pass(store, now_ms=now_ms, market=market)
+
     row = store.qf_horizon_plan("1h", opened)
-    assert row is not None and row["status"] in ("SCENARIO A ACTIVE", "SCENARIO B ACTIVE")
-    assert row["window_close_ms"] > now_ms
+    assert row is not None and row["version"] == 1
+    assert row["status"] == "SCENARIO A ACTIVE" and row["payload"].get("available")
     assert not any("horizon audit" in problem for problem in result.problems), result.problems
     store.close()
 

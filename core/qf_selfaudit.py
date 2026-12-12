@@ -1262,9 +1262,10 @@ def ensure_horizon_plan(store, m, horizon: str, now_ms: int,
         previous = store.qf_horizon_plan(horizon, open_ms)
         if previous is not None:
             status = str(previous.get("status") or "").upper()
-            if status in ("SCENARIO A ACTIVE", "SCENARIO B ACTIVE"):
+            previous_available = (previous.get("payload") or {}).get("available") is not False
+            if previous_available and status in ("SCENARIO A ACTIVE", "SCENARIO B ACTIVE"):
                 return previous
-            if horizon in ("1w", "1M") or status != "SUPERSEDED":
+            if previous_available and (horizon in ("1w", "1M") or status != "SUPERSEDED"):
                 return previous
     if not open_ms <= int(now_ms) < close_ms:
         return previous
@@ -1808,12 +1809,13 @@ def persist_and_grade(store, m, now_ms: int, daily_plan: dict | None = None) -> 
         if row is None:
             missing.append(horizon)
         else:
+            payload = row.get("payload") or {}
             status = str(row.get("status") or "").upper()
             existing[horizon] = {
-                **(row.get("payload") or {}),
+                **payload,
                 "plan_status": row.get("status") or "SCENARIO A ACTIVE",
             }
-            if (status == "SUPERSEDED" and horizon not in ("1w", "1M")):
+            if payload.get("available") is False or (status == "SUPERSEDED" and horizon not in ("1w", "1M")):
                 missing.append(horizon)
     bundle = (qf_horizons.build_horizon_bundle(
         m, now_ms, daily_plan=daily_plan, existing_horizons=existing, store=store) if missing else {})

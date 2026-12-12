@@ -541,6 +541,18 @@ def align_plan_to_horizon(plan: dict, horizon_sim: dict | None) -> bool:
     for key in ("p_scenario_a", "p_up"):
         if horizon_sim.get(key) is not None:
             updates[key] = horizon_sim[key]
+
+    hours = plan.get("hours") or []
+    if plan.get("regime") == "neutral" and int(plan.get("version") or 0) == 0 and hours:
+        anchor = float(plan.get("origin") or 0.0)
+        prior_close = float(hours[-1].get("median") or anchor)
+        if anchor > 0.0 and prior_close > 0.0 and float(target) > 0.0:
+            log_target_adjustment = math.log(float(target) / prior_close)
+            for index, hour in enumerate(hours):
+                progress = (index + 1) / len(hours)
+                hour["median"] = round(
+                    float(hour["median"]) * math.exp(log_target_adjustment * progress), 2)
+            updates["projected_candles"] = projected_candles(plan)
     changed = any(plan.get(key) != value for key, value in updates.items())
     if not changed:
         return False

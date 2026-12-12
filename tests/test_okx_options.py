@@ -1,5 +1,10 @@
+import asyncio
+
+import httpx
 import pytest
 
+from core.data import blocklist
+from core.data.okx_options import fetch_okx_options
 from core.data.okx_options import parse_okx_options
 
 
@@ -40,3 +45,26 @@ def test_okx_chain_without_real_oi_or_iv_is_rejected():
 def test_okx_chain_with_invalid_spot_is_rejected_without_inventing_a_price():
     with pytest.raises(ValueError, match="no valid price or timestamp"):
         parse_okx_options([], [], {"idxPx": "nan", "ts": "1795547934332"})
+
+
+def test_okx_http_403_enters_cooldown_and_skips_followup_requests():
+    blocklist.reset()
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path)
+        return httpx.Response(403, request=request)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            first = await fetch_okx_options(client)
+            second = await fetch_okx_options(client)
+            return first, second
+
+    first, second = asyncio.run(run())
+
+    assert not first.available and "403" in (first.error or "")
+    assert not second.available and "skipped" in (second.error or "")
+    assert blocklist.blocked("okx_options")
+    assert len(asked) == 3
+    blocklist.reset()

@@ -1617,6 +1617,12 @@ if screen == "qf":
                 panels.render(panels.qf_levels_html(_qf_plan))
             with _c2:
                 _qf_hist = [{**r, "day": r["day_ms"]} for r in store.qf_plans(limit=30)]
+                for _qf_row in _qf_hist:
+                    if (int(_qf_row.get("day_ms") or 0) == int(_qf_active["day_ms"])
+                            and int(_qf_row.get("version") or 0) == int(_qf_plan["version"])):
+                        _qf_row["payload"] = _qf_plan
+                        _qf_row["master_regime"] = _qf_plan.get("master_regime")
+                        break
                 _bt = next((r["payload"].get("backtest") for r in _qf_today if r["payload"].get("backtest")), None)
                 panels.render(panels.qf_record_html(_bt, _qf_live, _qf_hist))
             panels.render(panels.qf_status_html(_qf_audit["status"], [r["headline"] for r in _qf_sent], _qf_today))

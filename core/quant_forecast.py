@@ -529,6 +529,7 @@ def align_plan_to_horizon(plan: dict, horizon_sim: dict | None) -> bool:
 
     updates = {
         "regime": regime,
+        "master_regime": f"{regime.upper()} EXPANSION",
         "directional_regime": regime.upper(),
         "projected_high": dict(high),
         "projected_low": dict(low),

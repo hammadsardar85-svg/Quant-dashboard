@@ -3965,11 +3965,14 @@ def qf_record_html(backtest: dict | None, live: dict, history: list[dict]) -> st
     rows = ""
     for r in history[:14]:
         o = r.get("outcome") or {}
+        payload = r.get("payload") or {}
+        regime = (r.get("master_regime") or payload.get("master_regime")
+                  or REGIME_WORD.get(r["regime"], r["regime"]))
         res = ("not finished" if not o else "no forecast" if not o.get("scored") else
                ("right" if o["scenario_a_right"] else "wrong")
                + f" · high {fmt_num(o['high'], 0, '$')} · low {fmt_num(o['low'], 0, '$')}")
         rows += (f"<tr><td>{html.escape(fmt_date(r['day_ms']))} #{r['version']}</td>"
-                 f"<td>{html.escape(REGIME_WORD.get(r['regime'], r['regime']))}</td>"
+               f"<td>{html.escape(regime)}</td>"
                  f"<td>{html.escape(r['status'])}</td><td class='muted'>{html.escape(res)}</td></tr>")
     if rows:
         body += ("<table><thead><tr><th>Day · plan</th><th>Regime</th><th>Status</th><th>Result</th></tr></thead>"

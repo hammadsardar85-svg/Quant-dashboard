@@ -657,6 +657,23 @@ def test_new_daily_plan_syncs_to_the_active_1d_horizon(tmp_path, monkeypatch):
     store.close()
 
 
+def test_track_record_uses_synced_master_regime_for_active_plan():
+    from ui import panels
+
+    rendered = panels.qf_record_html(None, {"days": 0}, [{
+        "day_ms": DAY0,
+        "version": 0,
+        "regime": "neutral",
+        "master_regime": "BEARISH EXPANSION",
+        "payload": {"regime": "bearish", "master_regime": "BEARISH EXPANSION"},
+        "status": "active",
+        "outcome": None,
+    }])
+
+    assert "BEARISH EXPANSION" in rendered
+    assert "NEUTRAL / RANGE-BOUND" not in rendered
+
+
 def test_aligning_existing_range_plan_persists_directional_regime(tmp_path):
     from core import qf_horizons
 
@@ -690,6 +707,7 @@ def test_aligning_existing_range_plan_persists_directional_regime(tmp_path):
     assert row["id"] == plan_id
     assert row["regime"] == "bearish"
     assert row["payload"]["regime"] == "bearish"
+    assert row["payload"]["master_regime"] == "BEARISH EXPANSION"
     assert row["payload"]["projected_candles"][-1]["close"] == 45_753.0
     store.close()
 

@@ -1,12 +1,24 @@
 import asyncio
 import json
 import pathlib
+import httpx
+import pytest
 
+from core.data import blocklist
 from core.data import deribit_options
 from core.data.deribit_options import compute_max_pain, parse_book_summary, parse_instrument
 from core.data.types import OptionsSnapshot
 
 FX = pathlib.Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture(autouse=True)
+def reset_options_state():
+    deribit_options.reset_options_cache()
+    blocklist.reset()
+    yield
+    deribit_options.reset_options_cache()
+    blocklist.reset()
 
 
 def test_parse_instrument():
@@ -95,3 +107,40 @@ def test_fetch_options_preserves_unavailable_values_when_both_sources_fail(monke
     assert snapshot.gamma == {"available": False, "regime": "unknown", "note": snapshot.error}
     assert "deribit: TimeoutError: Deribit timed out" in snapshot.error
     assert "okx: connection refused" in snapshot.error
+
+
+def test_fetch_options_retains_last_good_deribit_gamma_on_partial_fallback(monkeypatch):
+    payload = json.loads((FX / "deribit_book_summary.json").read_text())
+
+    class Response:
+        def __init__(self, value):
+            self.value = value
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.value
+
+    class Client:
+        calls = 0
+
+        async def get(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return Response(payload)
+            raise TimeoutError("Deribit unavailable")
+
+    async def partial_okx(_client):
+        return OptionsSnapshot(source="okx", underlying_price=100_000,
+                               gamma={"available": False, "regime": "unknown"})
+
+    monkeypatch.setattr("core.data.okx_options.fetch_okx_options", partial_okx)
+    client = Client()
+    first = asyncio.run(deribit_options.fetch_options(client))
+    stale = asyncio.run(deribit_options.fetch_options(client))
+
+    assert first.available and first.source == "deribit" and first.gamma["available"]
+    assert stale.available and stale.source == "deribit"
+    assert stale.gamma == first.gamma
+    assert "last good Deribit options snapshot" in stale.error

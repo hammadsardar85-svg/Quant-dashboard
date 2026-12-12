@@ -8,6 +8,7 @@ from datetime import datetime
 
 import httpx
 
+from core.data import blocklist
 from core.data.deribit_options import parse_book_summary
 from core.data.types import OptionsSnapshot
 
@@ -15,6 +16,7 @@ log = logging.getLogger(__name__)
 BASE = "https://www.okx.com/api/v5"
 TIMEOUT = httpx.Timeout(4.0, connect=2.0)
 UNDERLYING = "BTC-USD"
+SOURCE = "okx_options"
 
 
 async def _get_data(client: httpx.AsyncClient, path: str, params: dict[str, str]) -> list[dict]:
@@ -90,6 +92,8 @@ def parse_okx_options(
 
 
 async def fetch_okx_options(client: httpx.AsyncClient) -> OptionsSnapshot:
+    if blocklist.blocked(SOURCE):
+        return OptionsSnapshot.unavailable("okx", blocklist.skipped(SOURCE))
     try:
         summary_data, oi_data, index_data = await asyncio.gather(
             _get_data(client, "public/opt-summary", {"uly": UNDERLYING}),
@@ -100,5 +104,6 @@ async def fetch_okx_options(client: httpx.AsyncClient) -> OptionsSnapshot:
     except Exception as e:  # noqa: BLE001 - provider boundary
         detail = str(e).strip()
         reason = f"{type(e).__name__}: {detail}" if detail else type(e).__name__
-        log.warning("okx options unavailable: %s", reason)
+        if not blocklist.note_failure(SOURCE, e):
+            log.warning("okx options unavailable: %s", reason)
         return OptionsSnapshot.unavailable("okx", reason)

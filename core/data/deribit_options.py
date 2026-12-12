@@ -14,6 +14,30 @@ from core.data.types import OptionsSnapshot
 log = logging.getLogger(__name__)
 BASE = "https://www.deribit.com/api/v2/public"
 OPTIONS_TIMEOUT = httpx.Timeout(4.0, connect=2.0)
+_last_good_deribit: OptionsSnapshot | None = None
+
+
+def reset_options_cache() -> None:
+    global _last_good_deribit
+    _last_good_deribit = None
+
+
+def _good_gamma_snapshot(snapshot: OptionsSnapshot) -> bool:
+    gamma = snapshot.gamma or {}
+    return bool(snapshot.available and gamma.get("available"))
+
+
+def _last_good_or_unavailable(reason: str) -> OptionsSnapshot:
+    if _last_good_deribit is None:
+        return OptionsSnapshot(
+            available=False,
+            source="deribit,okx",
+            error=reason,
+            gamma={"available": False, "regime": "unknown", "note": reason},
+        )
+    snapshot = _last_good_deribit.model_copy(deep=True)
+    snapshot.error = f"{reason}; serving last good Deribit options snapshot"
+    return snapshot
 
 
 def parse_instrument(name: str) -> tuple[str, float, str]:
@@ -123,6 +147,7 @@ def _gamma(payload: dict, desks: bool) -> dict:
 
 
 async def fetch_options(client: httpx.AsyncClient) -> OptionsSnapshot:
+    global _last_good_deribit
     try:
         r = await client.get(f"{BASE}/get_book_summary_by_currency",
                              params={"currency": SYMBOLS["deribit"], "kind": "option"},
@@ -131,15 +156,26 @@ async def fetch_options(client: httpx.AsyncClient) -> OptionsSnapshot:
         payload = r.json()
         if not isinstance(payload, dict) or not isinstance(payload.get("result"), list) or not payload["result"]:
             raise ValueError("Deribit returned an empty options chain")
-        return parse_book_summary(payload)
+        snapshot = parse_book_summary(payload)
+        if _good_gamma_snapshot(snapshot):
+            _last_good_deribit = snapshot.model_copy(deep=True)
+            return snapshot
+        primary_reason = "Deribit returned an incomplete gamma profile"
     except Exception as primary_error:  # noqa: BLE001 - provider boundary
         primary_reason = _error_text(primary_error)
         log.warning("deribit options unavailable; trying OKX: %s", primary_reason)
 
+    from core.data import blocklist
+    if blocklist.blocked("okx_options"):
+        fallback_reason = blocklist.skipped("okx_options")
+        return _last_good_or_unavailable(
+            f"deribit: {primary_reason}; {fallback_reason}")
+
     from core.data.okx_options import fetch_okx_options
     try:
         fallback = await fetch_okx_options(client)
-        if fallback.available:
+        if fallback.available and (
+            (fallback.gamma or {}).get("available") or _last_good_deribit is None):
             fallback.error = f"Deribit failed ({primary_reason}); OKX succeeded"
             return fallback
         fallback_reason = fallback.error or "no usable option inputs"
@@ -148,12 +184,7 @@ async def fetch_options(client: httpx.AsyncClient) -> OptionsSnapshot:
 
     reason = f"deribit: {primary_reason}; okx: {fallback_reason}"
     log.error("options unavailable from all providers: %s", reason)
-    return OptionsSnapshot(
-        available=False,
-        source="deribit,okx",
-        error=reason,
-        gamma={"available": False, "regime": "unknown", "note": reason},
-    )
+    return _last_good_or_unavailable(reason)
 
 
 def _error_text(error: Exception) -> str:

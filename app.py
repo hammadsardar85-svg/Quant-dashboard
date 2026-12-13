@@ -170,6 +170,7 @@ gamma_slot = st.empty()
 nav_slot = top.container(key="ti_mobile_nav")
 
 if _refresh_col.button("Refresh data", width="stretch"):
+    st.session_state["qf_recalibrate_after_refresh"] = True
     _spot.clear()
     _context.clear()
     st.rerun()
@@ -231,6 +232,29 @@ if m.spot.available:
             analyses[key] = a
 store = _live_store()
 now_ms = int(time.time() * 1000)
+
+
+def _recalibrate_missing_horizons() -> tuple[bool, str]:
+    from core import qf_selfaudit
+
+    missing = qf_selfaudit.missing_active_horizons(store, now_ms)
+    if not missing:
+        return True, "All current 1h, 4h and 1d horizons are already stored."
+    try:
+        result = qf_selfaudit.persist_and_grade(store, m, now_ms)
+    except Exception as e:  # noqa: BLE001 - report the failed write instead of leaving a blank forecast
+        return False, f"Quant Forecast recalibration failed: {type(e).__name__}: {e}"
+    return True, (f"Quant Forecast recalibrated missing {', '.join(missing)} horizon(s); "
+                  f"{len(result.get('persisted') or [])} plan(s) persisted.")
+
+
+_refresh_recalibrate_requested = st.session_state.pop("qf_recalibrate_after_refresh", False)
+if run_clicked or _refresh_recalibrate_requested:
+    _recalibrated, _recalibration_message = _recalibrate_missing_horizons()
+    if _recalibrated:
+        st.sidebar.success(_recalibration_message)
+    else:
+        st.sidebar.error(_recalibration_message)
 
 
 def _macro_event_now(m, now_ms: int, profile=LIVE) -> str | None:
@@ -1414,6 +1438,12 @@ if screen == "qf":
         "The day's plan anchored at 05:00 PKT: direction or range, the one-line directive, the low and high "
         "with their times, the whole-day invalidation. Set your levels and walk away; the bot watches every "
         "minute and lights up Scenario B if the day's structure breaks."))
+    if st.button("Recalibrate Horizons", key="qf_recalibrate_horizons"):
+        _recalibrated, _recalibration_message = _recalibrate_missing_horizons()
+        if _recalibrated:
+            st.success(_recalibration_message)
+        else:
+            st.error(_recalibration_message)
     _qf_horizon_label = st.segmented_control(
         "Quant Forecast horizon",
         ["1-Hour", "4-Hour", "1-Day (24h)", "1-Week", "1-Month"],
@@ -1514,8 +1544,8 @@ if screen == "qf":
     _qf_today = store.qf_plans(_qf_day)
     _qf_active = next((r for r in reversed(_qf_today) if r["status"] == "active"), None)
     if _qf_active is None:
-        st.info("No plan for today yet: it needs a live price and about three weeks of hourly candles. "
-                "It is made on the next refresh that has both.")
+        st.info("No daily plan is stored yet. The worker creates one when a live price and at least "
+                "101 closed hourly candles are available.")
     else:
         from core import quant_forecast as qf
         _qf_plan = qf_horizons.json_safe_copy(_qf_active["payload"])

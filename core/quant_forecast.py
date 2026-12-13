@@ -50,6 +50,7 @@ LOCK_AFTER_INVALIDATIONS = 2     # one re-forecast a day; the second failed plan
 SUSTAINED_CLOSES = 2             # ...or this many hourly closes in a row beyond the level ("sustained price action");
                                  # the single-candle tests (a cascade close, a firm close with flow) were retired 30 Oct
 MISSING_HOURS_TOLERATED = 2      # a day is still scored with this many hourly candles missing from the feed
+MINIMUM_PLAN_HOURS = 101         # 100 closed returns are the GARCH fitter's minimum
 ABSORPTION_X = 1.5               # magnitude scaler: an hour's taker delta this many times the usual hour's widens the target
 SCALE_LEVELS = ("call wall", "put wall", "gamma flip", "est. liquidation zone", "air pocket")   # ...to the next of these
 
@@ -300,7 +301,7 @@ def build_plan(h1: pd.DataFrame, now_ms: int, end_ms: int, price: float, *, vers
     MACRO_SIGMA_X, because a print is a chop box in direction only - the range it trades is wider, not
     narrower, than the hour's usual, and the band and invalidation should say so."""
     closed = closed_hours(h1, now_ms)
-    need = garch.FIT_HOURS + 50
+    need = MINIMUM_PLAN_HOURS
     if len(closed) < need or not price or end_ms <= now_ms:
         return {"available": False, "reason": f"needs {need} closed hourly candles (has {len(closed)})"
                 if len(closed) < need else "no price or no time left in the day"}

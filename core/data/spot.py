@@ -3,6 +3,8 @@
 The snapshot is still called "spot" in code; its source says which market answered."""
 from __future__ import annotations
 
+import logging
+
 import httpx
 
 from datetime import datetime, timezone
@@ -14,10 +16,13 @@ from core.data.gemini_spot import fetch_gemini_spot
 from core.data.kraken_spot import fetch_spot as fetch_kraken
 from core.data.types import SpotSnapshot
 
+log = logging.getLogger(__name__)
 HOUR_MS = 3_600_000
+QUARTER_HOUR_MS = 15 * 60_000
 DAY_MS = 86_400_000
 WEEK_MS = 7 * DAY_MS
 HALF_WEEK_MS = WEEK_MS // 2        # 84 hours: Monday 00:00 to Thursday 12:00 UTC, then to Monday
+HOURLY_HISTORY_TARGET = 550
 # Monday 1970-01-05 00:00 UTC: weeks are counted from here, so two-week candles pair the same weeks
 # on every run instead of shifting with whatever the first candle in the response happened to be.
 EPOCH_MONDAY_MS = 4 * DAY_MS
@@ -35,6 +40,17 @@ def _aggregate(df: pd.DataFrame, bucket: pd.Series) -> pd.DataFrame:
     })
     out["timestamp"] = out["timestamp"].astype("int64")
     return out.reset_index(drop=True)
+
+
+def one_hour(quarter_hour: pd.DataFrame) -> pd.DataFrame:
+    """Build complete hourly OHLCV bars from real 15-minute candles on UTC hour boundaries."""
+    ts = quarter_hour["timestamp"].astype("int64")
+    buckets = (ts // HOUR_MS) * HOUR_MS
+    valid = (ts % QUARTER_HOUR_MS) == 0
+    counts = quarter_hour.loc[valid].assign(bucket=buckets[valid]).groupby("bucket")["timestamp"].nunique()
+    complete_buckets = counts[counts == HOUR_MS // QUARTER_HOUR_MS].index
+    complete = quarter_hour.loc[valid & buckets.isin(complete_buckets)]
+    return _aggregate(complete, (complete["timestamp"].astype("int64") // HOUR_MS) * HOUR_MS)
 
 
 def twelve_hour(hourly: pd.DataFrame) -> pd.DataFrame:
@@ -88,10 +104,23 @@ def calendar_quarter(daily: pd.DataFrame) -> pd.DataFrame:
 
 
 def with_derived_frames(frames: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """Add the derived candles (12h, 3d, 0.5w, 2w, 1M, 3M) the desks and his cascade read. A frame that
-    cannot be built is simply absent, which every consumer already treats as "not enough history"."""
+    """Backfill 1h from 15m and add the derived candles the desks and cascade read.
+
+    A frame that cannot be built is simply absent, which every consumer already treats as "not enough
+    history"."""
     out = dict(frames)
-    hourly, four_hour = frames.get("1h"), frames.get("4h")
+    hourly, quarter_hour = frames.get("1h"), frames.get("15m")
+    hourly_columns = {"timestamp", "open", "high", "low", "close", "volume"}
+    if (quarter_hour is not None and len(quarter_hour)
+            and hourly_columns.issubset(quarter_hour.columns)):
+        backfilled = one_hour(quarter_hour)
+        if hourly is not None and len(hourly):
+            hourly = (pd.concat([backfilled, hourly]).drop_duplicates("timestamp", keep="last")
+                      .sort_values("timestamp").reset_index(drop=True))
+        else:
+            hourly = backfilled
+        out["1h"] = hourly
+    four_hour = frames.get("4h")
     weekly, daily = frames.get("1w"), frames.get("1d")
     if hourly is not None and len(hourly) and "12h" not in out:
         out["12h"] = twelve_hour(hourly)
@@ -110,6 +139,8 @@ def with_derived_frames(frames: dict[str, pd.DataFrame]) -> dict[str, pd.DataFra
 
 async def fetch_spot_chain(client: httpx.AsyncClient) -> SpotSnapshot:
     errors = []
+    best: SpotSnapshot | None = None
+    best_hourly_count = -1
     for fn in (fetch_gate_candles, fetch_kraken, fetch_gemini_spot):
         s = await fn(client)
         if s.available:
@@ -117,9 +148,24 @@ async def fetch_spot_chain(client: httpx.AsyncClient) -> SpotSnapshot:
             required_columns = {"timestamp", "open", "high", "low", "close"}
             if (bars is not None and len(bars) >= 3
                     and required_columns.issubset(bars.columns)):
-                return s.model_copy(update={"frames": with_derived_frames(s.frames)})
+                frames = with_derived_frames(s.frames)
+                hourly = frames.get("1h")
+                hourly_count = len(hourly) if hourly is not None else 0
+                candidate = s.model_copy(update={"frames": frames})
+                if hourly_count >= HOURLY_HISTORY_TARGET:
+                    return candidate
+                if hourly_count > best_hourly_count:
+                    best, best_hourly_count = candidate, hourly_count
+                errors.append(
+                    f"{s.source}: only {hourly_count} hourly candles; "
+                    f"trying another source for {HOURLY_HISTORY_TARGET}")
+                continue
             errors.append(
                 f"{s.source}: missing at least 3 valid 15m candles required for 1h/4h forecasts")
             continue
         errors.append(f"{s.source}: {s.error}")
+    if best is not None:
+        log.warning("spot chain: using %s with %d hourly candles; no source reached the %d-candle target",
+                    best.source, best_hourly_count, HOURLY_HISTORY_TARGET)
+        return best
     return SpotSnapshot.unavailable("gate,kraken,gemini", " | ".join(errors))

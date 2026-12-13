@@ -192,6 +192,10 @@ rewrite the locked forecast payload. Any replacement anchor is recorded as a sep
 The daily decision card is saved and graded against the completed hourly candles; its bounded confluence
 weights are informed by prior graded calls. Counter-trend Scenario B levels are displayed with a cap
 from locked weekly/monthly structure or a dealer wall and do not alter the higher-timeframe plan.
+The daily plan prefers at least 550 hourly candles, but can fit from 101 closed hourly candles when a
+provider returns a shorter history. The spot chain tries fallback venues for deeper hourly history and
+fills missing hourly bars by aggregating actual 15-minute OHLCV candles. Refreshing data, running analysis,
+or choosing **Recalibrate Horizons** backfills missing current 1h, 4h and 1d horizon rows.
 
 ## SMC and liquidity protocols
 

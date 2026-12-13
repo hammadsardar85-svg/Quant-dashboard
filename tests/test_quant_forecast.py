@@ -108,6 +108,14 @@ def test_too_little_history_is_said_not_guessed():
     assert not p["available"] and "needs" in p["reason"]
 
 
+def test_a_daily_plan_uses_a_short_but_fit_capable_hourly_history():
+    df = hourly(160, DAY0 - 160 * H)
+    plan = _plan(df, DAY0)
+
+    assert plan["available"], plan.get("reason")
+    assert plan["garch"]["fit_hours"] >= 100
+
+
 def test_a_weak_lean_is_neutral_and_gets_a_box_both_ways(monkeypatch):
     monkeypatch.setattr(qf, "lean_parts", lambda *a, **k: {"momentum": {"value": 0.1, "note": ""}})
     p = _plan(hourly(800, DAY0 - 800 * H), DAY0)

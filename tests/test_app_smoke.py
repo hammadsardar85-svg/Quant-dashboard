@@ -466,6 +466,28 @@ def test_quant_forecast_page_is_read_only(app, monkeypatch):
     assert not at.exception, [e.value for e in at.exception]
 
 
+def test_quant_forecast_recalibration_action_and_refresh_backfill_missing_horizons(app, monkeypatch):
+    from core import qf_selfaudit
+
+    calls = []
+
+    def persist(store, market, now_ms, daily_plan=None):
+        calls.append((store, market, now_ms))
+        return {"persisted": ["plan"]}
+
+    monkeypatch.setattr(qf_selfaudit, "persist_and_grade", persist)
+    at = visit(app, "qf")
+    at = next(button for button in at.button
+              if button.label == "Recalibrate Horizons").click().run()
+    assert len(calls) == 1
+    assert not at.exception, [e.value for e in at.exception]
+
+    at = next(button for button in at.button
+              if button.label == "Refresh data").click().run()
+    assert len(calls) == 2
+    assert not at.exception, [e.value for e in at.exception]
+
+
 def test_clearing_the_strip_keeps_the_open_screen():
     # tested as a rule rather than through AppTest, whose set_value(None) on pills is a no-op - the
     # first version of this test passed with the guard deleted

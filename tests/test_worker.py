@@ -128,6 +128,25 @@ def test_worker_rebuilds_an_unavailable_current_horizon(monkeypatch):
     store.close()
 
 
+def test_worker_logs_horizon_cycle_exceptions_with_a_traceback(monkeypatch, caplog):
+    from core import qf_selfaudit
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("Turso write failed")
+
+    monkeypatch.setattr(qf_selfaudit, "persist_and_grade", fail)
+    monkeypatch.setattr(worker, "_offline", lambda: True)
+    store = Store(":memory:")
+
+    result = worker.one_pass(store, market=fixture_market())
+
+    assert any("horizon audit: RuntimeError: Turso write failed" in item
+               for item in result.problems)
+    assert "Quant Forecast horizon cycle failed" in caplog.text
+    assert "RuntimeError: Turso write failed" in caplog.text
+    store.close()
+
+
 def test_two_senders_claim_each_market_alert_once(two_stores):
     a, b = two_stores
     for i in range(3):

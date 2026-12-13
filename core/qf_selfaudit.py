@@ -1250,6 +1250,25 @@ def previous_window_verdict(store, horizon: str, now_ms: int) -> dict | None:
     }
 
 
+def missing_active_horizons(store, now_ms: int,
+                            horizons: tuple[str, ...] = ("1h", "4h", "1d")) -> list[str]:
+    """Current horizons without a usable stored row, in the requested order."""
+    from core import qf_horizons
+
+    missing = []
+    for horizon in horizons:
+        open_ms, _ = qf_horizons.window_bounds(horizon, now_ms)
+        row = store.qf_horizon_plan(horizon, open_ms)
+        if row is None:
+            missing.append(horizon)
+            continue
+        payload = row.get("payload") or {}
+        status = str(row.get("status") or "").upper()
+        if payload.get("available") is False or status == "SUPERSEDED":
+            missing.append(horizon)
+    return missing
+
+
 def ensure_horizon_plan(store, m, horizon: str, now_ms: int,
                         daily_plan: dict | None = None,
                         prebuilt_payload: dict | None = None) -> dict | None:

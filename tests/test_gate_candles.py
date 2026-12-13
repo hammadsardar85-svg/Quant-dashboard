@@ -3,6 +3,7 @@ import asyncio
 from datetime import datetime, timezone
 
 import httpx
+import numpy as np
 import pandas as pd
 
 from core.data import gate_candles as gc
@@ -108,6 +109,36 @@ def test_the_perp_is_read_first(monkeypatch):
     monkeypatch.setattr(spot, "fetch_gate_candles", _snap(gc.SOURCE))
     monkeypatch.setattr(spot, "fetch_kraken", _snap("kraken"))
     assert asyncio.run(spot.fetch_spot_chain(None)).source == gc.SOURCE
+
+
+def test_spot_chain_uses_a_fallback_with_deeper_hourly_history(monkeypatch):
+    def available_feed(source, hourly_count):
+        async def fetch(client):
+            timestamps = np.arange(hourly_count, dtype=np.int64) * 3_600_000
+            hourly = pd.DataFrame({
+                "timestamp": timestamps,
+                "open": np.full(hourly_count, 100.0), "high": np.full(hourly_count, 101.0),
+                "low": np.full(hourly_count, 99.0), "close": np.full(hourly_count, 100.0),
+                "volume": np.ones(hourly_count),
+            })
+            quarter_hour = pd.DataFrame({
+                "timestamp": [0, 900_000, 1_800_000],
+                "open": 100.0, "high": 101.0, "low": 99.0,
+                "close": 100.0, "volume": 1.0,
+            })
+            return SpotSnapshot(
+                source=source, last=100.0,
+                frames={"15m": quarter_hour, "1h": hourly})
+        return fetch
+
+    monkeypatch.setattr(spot, "fetch_gate_candles", available_feed(gc.SOURCE, 200))
+    monkeypatch.setattr(spot, "fetch_kraken", available_feed("kraken", 600))
+    monkeypatch.setattr(spot, "fetch_gemini_spot", _snap("gemini", ok=False))
+
+    snapshot = asyncio.run(spot.fetch_spot_chain(None))
+
+    assert snapshot.source == "kraken"
+    assert len(snapshot.frames["1h"]) >= spot.HOURLY_HISTORY_TARGET
 
 
 def test_available_feed_without_15m_bars_falls_back(monkeypatch):

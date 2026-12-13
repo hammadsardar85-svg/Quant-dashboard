@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from core import qf_horizons
+from core.data.spot import with_derived_frames
 from core.data.types import (
     FuturesSnapshot,
     CalendarSnapshot,
@@ -122,6 +123,23 @@ def test_spot_tick_more_than_fifteen_percent_from_closed_hour_is_rejected(caplog
     assert "Ignoring outlier spot tick" in caplog.text
 
 
+def test_missing_active_horizons_reports_absent_unavailable_and_superseded_rows():
+    from core import qf_selfaudit
+    from core.store import Store
+
+    store = Store(":memory:")
+    now_ms = 1_700_100_000_000
+    for horizon in ("1h", "4h"):
+        opened, closed = qf_horizons.window_bounds(horizon, now_ms)
+        store.put_qf_horizon_plan(
+            horizon, opened, closed, now_ms, 0,
+            {"available": horizon == "1h"},
+            status="SUPERSEDED" if horizon == "1h" else "SCENARIO A ACTIVE")
+
+    assert qf_selfaudit.missing_active_horizons(store, now_ms) == ["1h", "4h", "1d"]
+    store.close()
+
+
 def test_outlier_spot_tick_cannot_trigger_horizon_invalidation_or_wick_warning():
     from core import qf_selfaudit
     from core.store import Store
@@ -170,6 +188,19 @@ def test_all_horizon_specs_and_paths():
         assert 0.0 <= sim["net_drift"] <= 1.0 or -1.0 <= sim["net_drift"] <= 0.0
         for lv in sim["level_odds"]:
             assert 0.0 <= lv["p_touch"] <= 1.0
+
+
+def test_short_hourly_history_backfilled_from_15m_builds_daily_intraday_and_hourly_plans():
+    market = _market()
+    market.spot.frames["15m"] = market.spot.frames["15m"].tail(500).reset_index(drop=True)
+    market.spot.frames["1h"] = market.spot.frames["1h"].tail(40).reset_index(drop=True)
+    market.spot.frames = with_derived_frames(market.spot.frames)
+    now_ms = 1_700_100_000_000
+
+    assert len(market.spot.frames["1h"]) > 100
+    for horizon in ("1d", "4h", "1h"):
+        plan = qf_horizons.build_horizon(horizon, market, now_ms)
+        assert plan["available"], (horizon, plan.get("reason"))
 
 
 def test_daily_horizon_uses_unified_simulation_without_replacing_store_plan():

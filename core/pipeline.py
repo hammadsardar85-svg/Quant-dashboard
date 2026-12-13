@@ -66,6 +66,7 @@ def ledger(store, m, analyses: dict, now_ms: int, classification: str | None = N
         qf_selfaudit.persist_and_grade(store, m, now_ms,
                                        active["payload"] if active else None)
     except Exception as e:  # noqa: BLE001
+        log.exception("Quant Forecast horizon cycle failed")
         r.problems.append(f"horizon audit: {type(e).__name__}: {e}")
     try:
         from core.agents.live_recon import ReconMemoryStore

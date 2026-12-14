@@ -1232,14 +1232,22 @@ def _parse_ledger_json(text):
 
 
 def select_active_horizon_plan(rows: list[dict], horizon: str,
-                               window_open_ms: int) -> dict | None:
+                               window_open_ms: int,
+                               now_ms: int | None = None) -> dict | None:
     candidates = [
         row for row in rows
         if row.get("horizon") == horizon
         and int(row.get("window_open_ms") or 0) == int(window_open_ms)
         and str(row.get("status") or "").upper() != "SUPERSEDED"
+        and (now_ms is None or (
+            int(row.get("window_open_ms") or 0) <= int(now_ms)
+            < int(row.get("window_close_ms") or 0)))
     ]
-    return max(candidates, key=lambda row: int(row.get("version") or 0), default=None)
+    return max(
+        candidates,
+        key=lambda row: (int(row.get("version") or 0), int(row.get("id") or 0)),
+        default=None,
+    )
 
 
 HEAD_WORDS = {"ENGINEERED_TRAP": "engineered", "GENUINE_MOVE": "genuine move", "UNCLEAR": "unclear"}
@@ -3436,10 +3444,21 @@ def qf_horizon_decision_html(sim: dict, now_ms: int | None = None) -> str:
     title = str(card.get("title") or "Horizon Decision")
     bias = str(card.get("overall_bias") or "Range-Bound")
     scenario = str(card.get("active_scenario") or "Scenario A")
-    target = active.get("target") or {}
-    invalidation = active.get("invalidation") or {}
-    danger_side, danger_price = next(iter(invalidation.items()), (None, None))
-    safe_side = "above" if danger_side == "below" else "below" if danger_side == "above" else None
+    active_target = active.get("target") or {}
+    target_price = card.get("target_price")
+    if target_price is None:
+        target_price = active_target.get("price")
+    invalidation = card.get("invalidation") or active.get("invalidation") or {}
+    danger_side = card.get("danger_direction")
+    danger_price = card.get("danger_price")
+    if danger_side is None or danger_price is None:
+        danger_side, danger_price = next(iter(invalidation.items()), (None, None))
+    safe_side = card.get("safe_direction")
+    if safe_side is None:
+        safe_side = "above" if danger_side == "below" else "below" if danger_side == "above" else None
+    safe_price = card.get("safe_price")
+    if safe_price is None:
+        safe_price = danger_price
     close_ms = int(sim.get("window_close_ms") or 0)
     open_ms = int(sim.get("window_open_ms") or 0)
 
@@ -3464,15 +3483,15 @@ def qf_horizon_decision_html(sim: dict, now_ms: int | None = None) -> str:
         f"<p class='ti-wire-head'><strong>Overall bias: {html.escape(bias)}</strong> "
         f"{chip(html.escape(scenario), 'up' if scenario == 'Scenario B' else 'neutral')}</p>"
         f"<p class='ti-wire-line'>{html.escape(timeframe)} "
-        f"Active destination: <strong>{money(target.get('price'))}</strong>.</p>"
+        f"Active destination: <strong>{money(target_price)}</strong>.</p>"
         "<div class='ti-grid3'>"
         + _kv("Safe level",
-             f"Move holds {safe_side} {money(danger_price)}" if danger_price is not None
+             f"Move holds {safe_side} {money(safe_price)}" if safe_price is not None
              else "No separate safe level is locked.", "up")
         + _kv("Danger / invalidation",
              f"Fails {danger_side} {money(danger_price)}" if danger_price is not None
              else "No separate failure level is locked.", "down")
-        + _kv("Active destination", money(target.get("price")))
+        + _kv("Active destination", money(target_price))
         + "</div>"
     )
     if horizon == "4h":

@@ -1180,6 +1180,37 @@ def test_anchor_recalibration_is_disabled_for_locked_windows(monkeypatch):
     store.close()
 
 
+def test_forced_recalibration_persists_new_active_versions_for_short_horizons():
+    from core import qf_selfaudit
+    from core.store import Store
+
+    now = 1_700_100_000_000
+    store = Store(":memory:")
+    market = _market()
+    initial = qf_horizons.build_horizon_bundle(market, now)
+    for horizon in ("1h", "4h", "1d"):
+        start, end = qf_horizons.window_bounds(horizon, now)
+        store.put_qf_horizon_plan(
+            horizon, start, end, now, 0, initial[horizon], status="SCENARIO A ACTIVE")
+
+    result = qf_selfaudit.recalibrate_horizon_anchors_once(
+        store, market, now, force=True)
+
+    assert qf_horizons.load_daily_plan_window(store, now)[2] is None
+    assert set(result["updated"]) == {"1h", "4h", "1d"}
+    for horizon in ("1h", "4h", "1d"):
+        start, end = qf_horizons.window_bounds(horizon, now)
+        row = store.qf_horizon_plan(horizon, start)
+        versions = store.qf_horizon_plans(horizon, 5)
+        assert row["version"] == 1
+        assert row["window_open_ms"] == start and row["window_close_ms"] == end
+        assert row["status"] == "SCENARIO A ACTIVE"
+        assert versions[1]["status"] == "SUPERSEDED"
+        assert row["payload"]["decision_card"]["target_price"] == pytest.approx(
+            row["payload"]["active_scenario_view"]["target"]["price"])
+    store.close()
+
+
 def test_horizon_sequence_chart_overlays_and_correlation():
     m = _market()
     sim = qf_horizons.build_horizon(
@@ -1745,6 +1776,96 @@ def test_each_horizon_tab_renders_its_own_decision_card():
         assert sim["decision_card"]["active_scenario"] in card
     assert "Monday at 05:00 PKT" in panels.qf_horizon_decision_html(bundle["1w"])
     assert "1st at 05:00 PKT" in panels.qf_horizon_decision_html(bundle["1M"])
+
+
+def test_1d_decision_card_uses_locked_turso_target_and_invalidation():
+    from core.store import Store
+
+    now_ms = 1_700_100_000_000
+    opened, closed = qf_horizons.window_bounds("1d", now_ms)
+    payload = {
+        "available": True,
+        "horizon": "1d",
+        "window_open_ms": opened,
+        "window_close_ms": closed,
+        "origin": 47_580.1,
+        "current_price": 46_400.0,
+        "exact_target_price": 45_709.63,
+        "invalidation": {"above": 49_322.83},
+        "scenario_a": {
+            "direction": "BEARISH",
+            "exact_target_price": 45_709.63,
+        },
+        "active_scenario_view": {
+            "status": "SCENARIO A ACTIVE",
+            "direction": "BEARISH",
+            "target": {"price": 45_709.63},
+            "chart_target_overlay": {"price": 45_709.63},
+            "invalidation": {"above": 49_322.83},
+            "projected_high": {"price": 49_800.0, "t_ms": closed - HOUR},
+            "projected_low": {"price": 44_900.0, "t_ms": closed - HOUR},
+            "projected_close": {"price": 45_709.63, "t_ms": closed},
+            "projected_candles": [{
+                "timestamp_ms": now_ms + HOUR,
+                "end_ms": now_ms + 2 * HOUR,
+                "open": 47_580.1,
+                "high": 48_000.0,
+                "low": 45_200.0,
+                "close": 45_709.63,
+                "bullish": False,
+            }],
+        },
+        "decision_card": {
+            "title": "1D Decision",
+            "overall_bias": "Bearish",
+            "active_scenario": "Scenario A",
+            "target_price": 45_709.63,
+            "safe_direction": "below",
+            "safe_price": 49_322.83,
+            "danger_direction": "above",
+            "danger_price": 49_322.83,
+            "invalidation": {"above": 49_322.83},
+        },
+    }
+    store = Store(":memory:")
+    store.put_qf_horizon_plan(
+        "1d", opened, closed, now_ms, 0, payload, status="SCENARIO A ACTIVE")
+    row = store.qf_horizon_plan("1d", opened)
+    sim = qf_horizons.json_safe_copy(row["payload"])
+
+    qf_horizons.apply_active_scenario(
+        sim, row["status"], preserve_persisted=True)
+    rendered = panels.qf_horizon_decision_html(sim, now_ms=now_ms)
+
+    assert "$45,710" in rendered
+    assert "$49,323" in rendered
+    assert "$46,400" not in rendered
+    chart = qf_horizon_chart_payload(sim, None, now_ms=now_ms)
+    chart_levels = {line["kind"]: line["price"] for line in chart["lines"]}
+    assert chart_levels["exactTarget"] == pytest.approx(45_709.63)
+    assert chart_levels["invalidation"] == pytest.approx(49_322.83)
+    assert chart_levels["high"] == pytest.approx(49_800.0)
+    assert chart_levels["low"] == pytest.approx(44_900.0)
+    assert chart["projectedCandles"][0]["close"] == pytest.approx(45_709.63)
+    store.close()
+
+
+def test_active_horizon_selection_requires_covering_window_and_uses_latest_version():
+    opened, closed = qf_horizons.window_bounds("1d", 1_700_100_000_000)
+    now_ms = opened + 12 * HOUR
+    rows = [
+        {"id": 1, "horizon": "1d", "window_open_ms": opened,
+         "window_close_ms": closed, "version": 1, "status": "SUPERSEDED"},
+        {"id": 2, "horizon": "1d", "window_open_ms": opened,
+         "window_close_ms": closed, "version": 2, "status": "SCENARIO A ACTIVE"},
+        {"id": 3, "horizon": "1d", "window_open_ms": opened,
+         "window_close_ms": now_ms, "version": 3, "status": "SCENARIO A ACTIVE"},
+    ]
+
+    active = panels.select_active_horizon_plan(rows, "1d", opened, now_ms=now_ms)
+
+    assert active["id"] == 2
+    assert panels.select_active_horizon_plan(rows, "1d", opened, now_ms=closed) is None
 
 
 def test_monthly_active_view_uses_locked_close_as_exact_target_and_hides_superseded():

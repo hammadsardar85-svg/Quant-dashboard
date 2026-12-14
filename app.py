@@ -248,6 +248,13 @@ def _recalibrate_missing_horizons() -> tuple[bool, str]:
                   f"{len(result.get('persisted') or [])} plan(s) persisted.")
 
 
+def _clear_qf_horizon_caches() -> None:
+    st.cache_data.clear()
+    for key in list(st.session_state):
+        if key != "qf_horizon" and str(key).startswith(("qf_horizon_", "qf_horizons_")):
+            del st.session_state[key]
+
+
 _refresh_recalibrate_requested = st.session_state.pop("qf_recalibrate_after_refresh", False)
 if run_clicked or _refresh_recalibrate_requested:
     _recalibrated, _recalibration_message = _recalibrate_missing_horizons()
@@ -1445,17 +1452,37 @@ if screen == "qf":
         "The day's plan anchored at 05:00 PKT: direction or range, the one-line directive, the low and high "
         "with their times, the whole-day invalidation. Set your levels and walk away; the bot watches every "
         "minute and lights up Scenario B if the day's structure breaks."))
+    _qf_recalibration_message = st.session_state.pop("qf_recalibration_message", None)
+    if _qf_recalibration_message:
+        st.success(_qf_recalibration_message)
+    try:
+        # Bypass the general dashboard sync throttle so worker writes are visible on this view's rerun.
+        store.sync()
+    except Exception as e:  # noqa: BLE001 - never silently present a possibly stale horizon snapshot
+        _qf_store_sync_error = e
+        st.error(f"Could not refresh stored horizon plans from Turso: {type(e).__name__}: {e}")
     _qf_recalibrate_col, _qf_reset_col = st.columns(2)
     with _qf_recalibrate_col:
         if st.button("Recalibrate Horizons", key="qf_recalibrate_horizons"):
             if _qf_store_sync_error:
                 st.error("Recalibration was skipped because the persisted horizon plans could not be refreshed.")
             else:
-                _recalibrated, _recalibration_message = _recalibrate_missing_horizons()
-                if _recalibrated:
-                    st.success(_recalibration_message)
+                try:
+                    _qf_recalibrated = qf_selfaudit.recalibrate_horizon_anchors_once(
+                        store, m, now_ms, force=True)
+                    _qf_updated = _qf_recalibrated.get("updated") or {}
+                    if not {"1h", "4h", "1d"}.issubset(_qf_updated):
+                        raise RuntimeError(
+                            "Forced recalibration did not confirm active 1h, 4h and 1d plans.")
+                except Exception as e:  # noqa: BLE001 - display failed writes explicitly
+                    st.error(f"Forced horizon recalibration failed: {type(e).__name__}: {e}")
                 else:
-                    st.error(_recalibration_message)
+                    _qf_1d_version = int(_qf_updated["1d"].get("version") or 0)
+                    st.session_state["qf_recalibration_message"] = (
+                        "Quant Forecast recalibrated active 1d, 4h and 1h horizon plans; "
+                        f"1d version {_qf_1d_version} is stored.")
+                    _clear_qf_horizon_caches()
+                    st.rerun()
     with _qf_reset_col:
         if st.button("Reset Calibration to Neutral", key="qf_reset_calibration"):
             if _qf_store_sync_error:
@@ -1463,10 +1490,12 @@ if screen == "qf":
             else:
                 try:
                     qf_horizons.reset_qf_calibration_state(store, now_ms)
+                    store.sync()
                 except Exception as e:  # noqa: BLE001 - report failed calibration writes
                     st.error(f"Calibration reset failed: {type(e).__name__}: {e}")
                 else:
-                    st.success("All horizon calibration weights and biases were reset to neutral.")
+                    _clear_qf_horizon_caches()
+                    st.rerun()
     _qf_horizon_label = st.segmented_control(
         "Quant Forecast horizon",
         ["1-Hour", "4-Hour", "1-Day (24h)", "1-Week", "1-Month"],
@@ -1482,18 +1511,9 @@ if screen == "qf":
     _qf_horizon_rows = {}
     for _existing_horizon in ("1M", "1w", "1d", "4h", "1h"):
         _existing_open = qf_horizons.candle_open_ms(_existing_horizon, now_ms)
-        _existing_row = store.qf_horizon_plan(_existing_horizon, _existing_open)
-        if _existing_row is None or str(_existing_row.get("status") or "").upper() == "SUPERSEDED":
-            _existing_rows = store.qf_horizon_plans(
-                horizon=_existing_horizon, limit=10000)
-            _existing_row = panels.select_active_horizon_plan(
-                _existing_rows, _existing_horizon, _existing_open)
-            if _existing_row is None:
-                _existing_row = next(
-                    (row for row in _existing_rows
-                     if int(row.get("window_open_ms") or 0) == _existing_open),
-                    None,
-                )
+        _existing_rows = store.qf_horizon_plans(horizon=_existing_horizon, limit=10000)
+        _existing_row = panels.select_active_horizon_plan(
+            _existing_rows, _existing_horizon, _existing_open, now_ms=now_ms)
         if _existing_row is not None:
             _qf_horizon_rows[_existing_horizon] = _existing_row
     _qf_bundle = {
@@ -1511,7 +1531,7 @@ if screen == "qf":
     qf_horizons.apply_active_scenario(
         _qf_decision_sim,
         str(_qf_decision_sim.get("plan_status") or "SCENARIO A ACTIVE"),
-        _qf_bundle)
+        _qf_bundle, preserve_persisted=True)
     panels.render(panels.qf_horizon_decision_html(_qf_decision_sim, now_ms=now_ms))
 
     if _qf_horizon != "1d":
@@ -1527,7 +1547,7 @@ if screen == "qf":
                 panels.render(panels.qf_auto_recovery_notice_html())
         qf_horizons.apply_active_scenario(
             _qf_sim, str(_qf_sim.get("plan_status") or "SCENARIO A ACTIVE"),
-            _qf_bundle)
+            _qf_bundle, preserve_persisted=True)
         if not _qf_sim.get("available"):
             st.info("No stored forecast is available for this horizon yet. "
                     "The worker will create it at the next scheduled PKT anchor.")
@@ -1567,8 +1587,45 @@ if screen == "qf":
 
     _qf_day, _qf_today, _qf_active = qf_horizons.load_daily_plan_window(store, now_ms)
     if _qf_active is None:
-        st.info("No daily plan is stored yet. The worker creates one when a live price and at least "
-                "101 closed hourly candles are available.")
+        st.info("No separate daily trade plan is stored. The 1-Day (24h) forecast below still uses "
+                "the active locked horizon plan.")
+        _qf_1d_sim = qf_horizons.json_safe_copy(_qf_bundle.get(
+            "1d", {"available": False, "horizon": "1d"}))
+        if _qf_1d_sim.get("available"):
+            _qf_1d_sim["previous_window_verdict"] = qf_selfaudit.previous_window_verdict(
+                store, "1d", now_ms)
+            if "1d" in _qf_horizon_rows:
+                _qf_1d_sim["plan_status"] = _qf_horizon_rows["1d"]["status"]
+                _qf_stored_payload = _qf_horizon_rows["1d"].get("payload") or {}
+                if (_qf_stored_payload.get("auto_recovery")
+                        or "DOUBLE INVALIDATION" in str(_qf_1d_sim["plan_status"]).upper()):
+                    panels.render(panels.qf_auto_recovery_notice_html())
+            qf_horizons.apply_active_scenario(
+                _qf_1d_sim, str(_qf_1d_sim.get("plan_status") or "SCENARIO A ACTIVE"),
+                _qf_bundle, preserve_persisted=True)
+            if "DOUBLE INVALIDATION" in str(_qf_1d_sim.get("plan_status") or "").upper():
+                st.error("DRAWING BOARD / STAND-DOWN · Both locked scenarios failed. "
+                         "No new directional call until the next scheduled PKT anchor.")
+            _qf_main, _qf_side = st.columns([1.65, 1.35], gap="large")
+            with _qf_main:
+                _qf_4h = m.spot.frames.get("4h")
+                with st.container(key="ti_chart_qf"):
+                    st.caption("Primary visual · stored 1D projected OHLC candlesticks")
+                    render_qf_projected_candles_chart(
+                        _qf_1d_sim, _qf_4h, dark, height=520,
+                        signal=signal, now_ms=now_ms)
+                    st.caption("Stored 1D forecast path and volatility envelope")
+                    render_qf_horizon_chart(
+                        _qf_1d_sim, _qf_4h, dark, height=420,
+                        signal=signal, now_ms=now_ms)
+            with _qf_side:
+                panels.render(panels.qf_horizon_overview_html(_qf_1d_sim, now_ms=now_ms))
+                panels.render(panels.qf_volatility_regime_html(_qf_1d_sim))
+                panels.render(panels.qf_drift_attribution_html(_qf_1d_sim))
+                panels.render(panels.qf_level_odds_html(_qf_1d_sim))
+                panels.render(panels.qf_plain_outlook_html(_qf_1d_sim))
+                panels.render(panels.qf_horizon_audit_html(
+                    qf_selfaudit.horizon_audit(store, "1d", m.spot.frames)))
     else:
         from core import quant_forecast as qf
         _qf_plan = qf_horizons.json_safe_copy(_qf_active["payload"])
@@ -1590,7 +1647,7 @@ if screen == "qf":
                 panels.render(panels.qf_auto_recovery_notice_html())
         qf_horizons.apply_active_scenario(
             _qf_1d_sim, str(_qf_1d_sim.get("plan_status") or "SCENARIO A ACTIVE"),
-            _qf_bundle)
+            _qf_bundle, preserve_persisted=True)
         if "DOUBLE INVALIDATION" in str(_qf_1d_sim.get("plan_status") or "").upper():
             st.error("DRAWING BOARD / STAND-DOWN · Both locked scenarios failed. "
                      "No new directional call until the next scheduled PKT anchor.")

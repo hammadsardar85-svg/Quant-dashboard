@@ -1481,9 +1481,70 @@ def _recover_double_invalidated_plan(store, m, row: dict, postmortem: dict,
 
 
 def recalibrate_horizon_anchors_once(store, m, now_ms: int,
-                                     daily_plan: dict | None = None) -> dict:
-    """Anchor recalibration is disabled; only a new window may establish new levels."""
-    raise RuntimeError("QF anchors are immutable for their window and cannot be recalibrated.")
+                                     daily_plan: dict | None = None,
+                                     *, force: bool = False) -> dict:
+    """Create new, versioned active anchors for the current 1h/4h/1d windows on explicit force."""
+    if not force:
+        raise RuntimeError("QF anchors are immutable unless an explicit forced recalibration is requested.")
+    if store is None or not all(hasattr(store, method) for method in (
+            "qf_horizon_plan", "qf_horizon_plans", "put_qf_horizon_plan",
+            "supersede_qf_horizon_plan_versions")):
+        raise ValueError("A writable horizon-plan store is required for recalibration.")
+
+    from core import qf_horizons
+
+    m = qf_horizons.sanitize_spot_tick(m, now_ms)
+    existing = {}
+    for horizon in ("1M", "1w"):
+        window_open, _ = qf_horizons.window_bounds(horizon, now_ms)
+        row = store.qf_horizon_plan(horizon, window_open)
+        if row is not None and (row.get("payload") or {}).get("available"):
+            existing[horizon] = {
+                **(row.get("payload") or {}),
+                "plan_status": row.get("status") or "SCENARIO A ACTIVE",
+            }
+
+    bundle = qf_horizons.build_horizon_bundle(
+        m, now_ms, daily_plan=daily_plan, existing_horizons=existing, store=store)
+    frames = getattr(getattr(m, "spot", None), "frames", {}) or {}
+    updated = {}
+    for horizon in ("1d", "4h", "1h"):
+        window_open, window_close = qf_horizons.window_bounds(horizon, now_ms)
+        payload = bundle.get(horizon) or {}
+        if not payload.get("available"):
+            reason = payload.get("reason") or "forecast unavailable"
+            raise RuntimeError(f"Could not force-recompute the active {horizon} plan: {reason}")
+        payload = qf_horizons.json_safe_copy(payload)
+        payload["window_open_ms"] = window_open
+        payload["window_close_ms"] = window_close
+        issue = _horizon_plan_issue(
+            payload, window_open, frames, qf_horizons.HORIZONS[horizon].base_candle)
+        if issue is not None:
+            raise RuntimeError(f"Refusing to persist the recalibrated {horizon} plan: {issue}")
+
+        versions = store.qf_horizon_plans(horizon=horizon, limit=10000)
+        version = max(
+            (int(row.get("version") or 0) for row in versions
+             if int(row.get("window_open_ms") or 0) == window_open),
+            default=-1,
+        ) + 1
+        plan_id = store.put_qf_horizon_plan(
+            horizon, window_open, window_close, int(now_ms), version, payload,
+            status="SCENARIO A ACTIVE",
+        )
+        if plan_id is None:
+            raise RuntimeError(f"Could not persist the recalibrated {horizon} plan.")
+        store.supersede_qf_horizon_plan_versions(horizon, window_open, version)
+        active = store.qf_horizon_plan(horizon, window_open)
+        if (active is None or int(active.get("id") or 0) != int(plan_id)
+                or not int(active.get("window_open_ms") or 0) <= int(now_ms)
+                < int(active.get("window_close_ms") or 0)):
+            raise RuntimeError(f"The recalibrated {horizon} plan was not confirmed as active.")
+        updated[horizon] = active
+
+    if hasattr(store, "sync"):
+        store.sync()
+    return {"updated": updated}
 
 
 def monitor_horizon_plan(store, m, horizon: str, now_ms: int,

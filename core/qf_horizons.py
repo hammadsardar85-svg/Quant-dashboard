@@ -1503,9 +1503,18 @@ def active_scenario_view(sim: dict, status: str,
 
 
 def apply_active_scenario(sim: dict, status: str,
-                          higher_tf_context: dict[str, dict] | None = None) -> dict:
+                          higher_tf_context: dict[str, dict] | None = None,
+                          *, preserve_persisted: bool = False) -> dict:
     """Attach the selected display view while preserving locked plan levels."""
     sim["plan_status"] = status
+    persisted_view = sim.get("active_scenario_view")
+    persisted_card = sim.get("decision_card")
+    if preserve_persisted and isinstance(persisted_view, dict) and isinstance(persisted_card, dict):
+        if str(persisted_view.get("status") or "").upper() == str(status or "").upper():
+            return sim
+    if preserve_persisted:
+        sim.pop("current_price", None)
+        sim.pop("live_origin", None)
     if str(status or "").upper().startswith("SCENARIO B"):
         scenario_a = sim.setdefault("scenario_a", {})
         baseline = sim.setdefault("initial_audit_baseline", {})

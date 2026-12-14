@@ -467,26 +467,118 @@ def test_quant_forecast_page_is_read_only(app, monkeypatch):
 
 
 def test_quant_forecast_recalibration_action_and_refresh_backfill_missing_horizons(app, monkeypatch):
-    from core import qf_selfaudit
+    from core import qf_horizons, qf_selfaudit
 
-    calls = []
+    backfill_calls = []
+    forced_calls = []
+    reset_calls = []
 
     def persist(store, market, now_ms, daily_plan=None):
-        calls.append((store, market, now_ms))
+        backfill_calls.append((store, market, now_ms))
         return {"persisted": ["plan"]}
 
+    def force_recalibrate(store, market, now_ms, daily_plan=None, *, force=False):
+        forced_calls.append((store, market, now_ms, force))
+        return {"updated": {"1h": {}, "4h": {}, "1d": {"version": 3}}}
+
+    def reset_calibration(store, now_ms):
+        reset_calls.append((store, now_ms))
+
     monkeypatch.setattr(qf_selfaudit, "persist_and_grade", persist)
+    monkeypatch.setattr(qf_selfaudit, "recalibrate_horizon_anchors_once", force_recalibrate)
+    monkeypatch.setattr(qf_horizons, "reset_qf_calibration_state", reset_calibration)
     at = visit(app, "qf")
     assert "Reset Calibration to Neutral" in [button.label for button in at.button]
     at = next(button for button in at.button
               if button.label == "Recalibrate Horizons").click().run()
-    assert len(calls) == 1
+    assert len(forced_calls) == 1 and forced_calls[0][3] is True
+    assert not backfill_calls
+    assert any("recalibrated active 1d" in item.value.lower() and "1d version 3" in item.value.lower()
+               for item in at.success)
+    assert not at.exception, [e.value for e in at.exception]
+
+    at = next(button for button in at.button
+              if button.label == "Reset Calibration to Neutral").click().run()
+    assert len(reset_calls) == 1
     assert not at.exception, [e.value for e in at.exception]
 
     at = next(button for button in at.button
               if button.label == "Refresh data").click().run()
-    assert len(calls) == 2
+    assert len(backfill_calls) == 1
     assert not at.exception, [e.value for e in at.exception]
+
+
+def test_1d_horizon_renders_from_stored_row_without_daily_plan(app, monkeypatch):
+    from core import qf_horizons
+    from ui import charts
+
+    now_ms = int(time.time() * 1000)
+    window_open, window_close = qf_horizons.window_bounds("1d", now_ms)
+    payload = {
+        "available": True,
+        "horizon": "1d",
+        "window_open_ms": window_open,
+        "window_close_ms": window_close,
+        "origin": 47_580.1,
+        "directional_regime": "bearish",
+        "exact_target_price": 45_709.63,
+        "expected_close": 45_709.63,
+        "projected_high": {"price": 49_800.0, "t_ms": window_close - 3_600_000},
+        "projected_low": {"price": 44_900.0, "t_ms": window_close - 3_600_000},
+        "projected_close": {"price": 45_709.63, "t_ms": window_close},
+        "projected_candles": [],
+        "invalidation": {"above": 49_322.83},
+        "active_scenario_view": {
+            "status": "SCENARIO A ACTIVE",
+            "direction": "BEARISH",
+            "target": {"price": 45_709.63},
+            "chart_target_overlay": {"price": 45_709.63},
+            "invalidation": {"above": 49_322.83},
+            "projected_high": {"price": 49_800.0, "t_ms": window_close - 3_600_000},
+            "projected_low": {"price": 44_900.0, "t_ms": window_close - 3_600_000},
+            "projected_close": {"price": 45_709.63, "t_ms": window_close},
+            "projected_candles": [],
+        },
+        "decision_card": {
+            "title": "1D Decision",
+            "overall_bias": "Bearish",
+            "active_scenario": "Scenario A",
+            "target_price": 45_709.63,
+            "safe_direction": "below",
+            "safe_price": 49_322.83,
+            "danger_direction": "above",
+            "danger_price": 49_322.83,
+            "invalidation": {"above": 49_322.83},
+        },
+    }
+    row = {
+        "id": 8, "horizon": "1d", "window_open_ms": window_open,
+        "window_close_ms": window_close, "version": 3,
+        "status": "SCENARIO A ACTIVE", "payload": payload, "outcome": None,
+    }
+    rendered = []
+
+    def plans(_store, horizon=None, limit=100):
+        return [row] if horizon == "1d" else []
+
+    def capture(sim, *_args, **_kwargs):
+        rendered.append(sim)
+
+    monkeypatch.setattr(Store, "qf_horizon_plans", plans)
+    monkeypatch.setattr(charts, "render_qf_projected_candles_chart", capture)
+    monkeypatch.setattr(charts, "render_qf_horizon_chart", capture)
+
+    at = visit(app, "qf")
+    markdown = " ".join(item.value for item in at.markdown)
+
+    assert not at.exception, [error.value for error in at.exception]
+    assert any("No separate daily trade plan is stored" in item.value for item in at.info)
+    assert "$45,710" in markdown and "$49,323" in markdown
+    assert "$46,400" not in markdown and "$49,353" not in markdown
+    assert len(rendered) == 2
+    assert all(sim["exact_target_price"] == 45_709.63 for sim in rendered)
+    assert all(sim["active_scenario_view"]["invalidation"] == {"above": 49_322.83}
+               for sim in rendered)
 
 
 def test_clearing_the_strip_keeps_the_open_screen():

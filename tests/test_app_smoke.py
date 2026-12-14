@@ -477,6 +477,7 @@ def test_quant_forecast_recalibration_action_and_refresh_backfill_missing_horizo
 
     monkeypatch.setattr(qf_selfaudit, "persist_and_grade", persist)
     at = visit(app, "qf")
+    assert "Reset Calibration to Neutral" in [button.label for button in at.button]
     at = next(button for button in at.button
               if button.label == "Recalibrate Horizons").click().run()
     assert len(calls) == 1

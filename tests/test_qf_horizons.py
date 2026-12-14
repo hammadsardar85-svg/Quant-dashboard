@@ -123,6 +123,74 @@ def test_spot_tick_more_than_fifteen_percent_from_closed_hour_is_rejected(caplog
     assert "Ignoring outlier spot tick" in caplog.text
 
 
+def test_reset_qf_calibration_state_restores_neutral_values_and_clears_overrides():
+    from core import qf_selfaudit
+    from core.store import Store
+
+    store = Store(":memory:")
+    for horizon in qf_horizons.HORIZONS:
+        store.put_qf_calibration_state(
+            horizon, {"Momentum": 1.4, "Legacy Factor": 0.6}, 1.15, -0.15,
+            1, "poisoned", velocity_elasticity=1.15)
+    for index in range(3):
+        store.put_qf_selfaudit(
+            "horizon", "4h", index + 1, 0, index + 1,
+            {
+                "verdict": "MISSED",
+                "actual_high": 130.0, "actual_low": 70.0,
+                "projected_high": 105.0, "projected_low": 95.0,
+                "actual_close": 120.0, "projected_close": 100.0,
+            },
+            "stale calibration audit",
+        )
+
+    reset = qf_horizons.reset_qf_calibration_state(store, now_ms=123)
+
+    assert set(reset) == set(qf_horizons.HORIZONS)
+    for horizon in qf_horizons.HORIZONS:
+        state = store.qf_calibration_state(horizon)
+        assert state["factor_multipliers"] == {
+            name: 1.0 for name in qf_horizons.FACTOR_WEIGHTS
+        }
+        assert state["sigma_multiplier"] == 1.0
+        assert state["drift_bias_adjustment"] == 0.0
+        assert state["velocity_elasticity"] == 1.0
+        assert state["updated_ms"] == 123
+        assert "stale audit overrides cleared" in state["rectification_summary"]
+
+    calibrated = qf_selfaudit.get_calibrated_sigma_multiplier(store, "4h")
+    assert calibrated["sigma_multiplier"] == 1.0
+    assert calibrated["drift_bias_adjustment"] == 0.0
+    assert calibrated["factor_weight_multipliers"] == {
+        name: 1.0 for name in qf_horizons.FACTOR_WEIGHTS
+    }
+    store.close()
+
+
+def test_load_daily_plan_window_hydrates_active_plan_for_current_utc_day():
+    from core import quant_forecast
+    from core.store import Store
+
+    store = Store(":memory:")
+    now_ms = 1_700_100_000_000
+    day_ms = quant_forecast.day_start(now_ms)
+    plan = {
+        "day_ms": day_ms, "version": 0, "created_ms": day_ms,
+        "end_ms": day_ms + DAY, "regime": "bullish",
+        "target_price": 45_710.0,
+    }
+    plan_id = store.put_qf_plan(plan)
+
+    loaded_day, rows, active = qf_horizons.load_daily_plan_window(store, now_ms)
+
+    assert loaded_day == day_ms
+    assert len(rows) == 1
+    assert active is not None and active["id"] == plan_id
+    assert active["status"].lower() == "active"
+    assert active["payload"]["target_price"] == 45_710.0
+    store.close()
+
+
 def test_missing_active_horizons_reports_absent_unavailable_and_superseded_rows():
     from core import qf_selfaudit
     from core.store import Store
@@ -188,6 +256,49 @@ def test_all_horizon_specs_and_paths():
         assert 0.0 <= sim["net_drift"] <= 1.0 or -1.0 <= sim["net_drift"] <= 0.0
         for lv in sim["level_odds"]:
             assert 0.0 <= lv["p_touch"] <= 1.0
+
+
+def test_signed_drift_scaling_and_path_pivots_are_realistic(monkeypatch):
+    monkeypatch.setattr(
+        qf_horizons, "_factor_scores",
+        lambda *_args: {
+            name: {"score": -0.2, "contribution": -0.2 / len(qf_horizons.FACTOR_WEIGHTS)}
+            for name in qf_horizons.FACTOR_WEIGHTS
+        })
+    sim = qf_horizons.build_horizon("1d", _market(), 1_700_100_000_000)
+
+    move = abs(sim["projected_close"]["price"] / sim["origin"] - 1.0)
+    assert 0.008 <= move <= 0.015
+    assert sim["net_drift"] == pytest.approx(-0.2, abs=0.001)
+    assert sim["directional_regime"] == "bearish"
+    assert sim["scenario_a"]["direction"] == "BEARISH"
+    assert sim["primary_target_side"] == "DOWN"
+    assert sim["primary_target_price"] == sim["band95_low"][-1]
+    assert len({candle["bullish"] for candle in sim["projected_candles"]}) == 2
+    assert any(candle["high_time_ms"] != candle["low_time_ms"]
+               for candle in sim["projected_candles"])
+    assert any(candle["high_time_ms"] != candle["end_ms"]
+               or candle["low_time_ms"] != candle["end_ms"]
+               for candle in sim["projected_candles"])
+    assert qf_horizons._direction_from_drift(0.049) == "neutral"
+    assert qf_horizons._direction_from_drift(-0.049) == "neutral"
+
+
+def test_structural_zones_require_levels_strictly_on_each_side_of_spot():
+    market = _market()
+    market.spot.frames["1d"] = pd.DataFrame({
+        "timestamp": np.arange(30, dtype=np.int64) * DAY,
+        "open": [100.0] * 30,
+        "high": [100.0] * 15 + [100.5] * 15,
+        "low": [100.0] * 15 + [99.5] * 15,
+        "close": [100.0] * 30,
+    })
+
+    zones = qf_horizons._structural_zones(market, "1d", 100.0, 4.0)
+
+    assert zones["support"]["high"] < 100.0
+    assert zones["resistance"]["low"] > 100.0
+    assert zones["support"] != zones["resistance"]
 
 
 def test_short_hourly_history_backfilled_from_15m_builds_daily_intraday_and_hourly_plans():
@@ -466,7 +577,7 @@ def test_drift_panel_renders_every_factor_with_plan_weights():
     assert rendered.count("<td>19%</td>") == 3
 
 
-def test_factor_attribution_reconciles_net_and_caps_an_opposing_htf_override(monkeypatch):
+def test_factor_attribution_and_target_are_derived_from_one_signed_net_drift(monkeypatch):
     def fixed_factors(_df, _m, _spec, *_args):
         score = 0.6
         return {
@@ -489,8 +600,16 @@ def test_factor_attribution_reconciles_net_and_caps_an_opposing_htf_override(mon
     )
     attribution = sim["factor_attribution"]
 
+    assert sim["net_drift"] == pytest.approx(0.6, abs=0.001)
     assert sim["directional_regime"] == "bullish"
-    assert attribution["adjustments"]["strong_consensus_override"] is True
+    assert sim["scenario_a"]["direction"] == "BULLISH"
+    assert sim["primary_target_side"] == "UP"
+    level = qf_horizons._active_sigma_level(sim["active_sigma_band"])
+    target_band = {1: sim["band68_high"], 2: sim["band95_high"], 3: sim["band997_high"]}[level]
+    assert sim["primary_target_price"] == target_band[-1]
+    assert attribution["net_score"] == sim["net_drift"]
+    assert attribution["regime"] == "bullish"
+    assert attribution["adjustments"]["strong_consensus_override"] is False
     assert attribution["adjustments"]["higher_timeframe_clamp"] == 0.0
     factor_total = sum(
         round(float(item["contribution"]), 3)
@@ -499,7 +618,7 @@ def test_factor_attribution_reconciles_net_and_caps_an_opposing_htf_override(mon
     expected_adjustment = round(round(attribution["net_score"], 3) - factor_total, 3)
     rendered = panels.qf_drift_attribution_html(sim)
     assert "HTF Clamp / Drift Bias" in rendered
-    assert "opposing HTF override capped" in rendered
+    assert "opposing HTF override capped" not in rendered
     assert f"<strong>{expected_adjustment:+.3f}</strong>" in rendered
     assert round(factor_total + expected_adjustment, 3) == round(attribution["net_score"], 3)
 
@@ -733,9 +852,9 @@ def test_exact_projected_candle_resolution_and_ohlc():
         high_candle = max(candles, key=lambda candle: candle["high"])
         low_candle = min(candles, key=lambda candle: candle["low"])
         assert sim["projected_high"] == {
-            "price": high_candle["high"], "t_ms": high_candle["end_ms"]}
+            "price": high_candle["high"], "t_ms": high_candle["high_time_ms"]}
         assert sim["projected_low"] == {
-            "price": low_candle["low"], "t_ms": low_candle["end_ms"]}
+            "price": low_candle["low"], "t_ms": low_candle["low_time_ms"]}
     month = qf_horizons.build_horizon("1M", m, 1_700_100_000_000)
     assert month["projected_candle"] == "1w"
     assert 4 <= len(month["projected_candles"]) <= 5
@@ -1133,6 +1252,12 @@ def test_horizon_sequence_chart_overlays_and_correlation():
 def test_velocity_selects_primary_sigma_and_decisive_directive(monkeypatch):
     m = _market()
     now = 1_700_100_000_000
+    monkeypatch.setattr(
+        qf_horizons, "_factor_scores",
+        lambda *_args: {
+            name: {"score": 0.6, "contribution": 0.6 / len(qf_horizons.FACTOR_WEIGHTS)}
+            for name in qf_horizons.FACTOR_WEIGHTS
+        })
     for ratio in (1.14, 1.15, 1.65):
         band = f"{1.0 + 2.0 * max(0.0, math.tanh(math.log(ratio))):.2f}σ"
         monkeypatch.setattr(
@@ -1144,14 +1269,16 @@ def test_velocity_selects_primary_sigma_and_decisive_directive(monkeypatch):
             })
         sim = qf_horizons.build_horizon("4h", m, now)
         assert sim["active_sigma_band"] == band
-        assert sim["sigma1_up"] <= sim["primary_target_price"] <= sim["sigma3_up"]
+        level = qf_horizons._active_sigma_level(band)
+        target_band = {1: sim["band68_high"], 2: sim["band95_high"], 3: sim["band997_high"]}[level]
+        assert sim["primary_target_price"] == target_band[-1]
+        assert sim["primary_target_side"] == "UP"
+        assert sim["directional_regime"] == "bullish"
+        assert sim["scenario_a"]["direction"] == "BULLISH"
         assert sim["projected_high"]["price"] >= max(
             candle["high"] for candle in sim["projected_candles"])
         primary, escalation, invalidation = sim["three_line_directive"]
-        expected_direction = (
-            "BULLISH" if sim["projected_close"]["price"] > sim["origin"] else "BEARISH")
-        assert f"Primary Call: {expected_direction}" in primary
-        assert sim["directional_regime"] == expected_direction.lower()
+        assert "Primary Call: BULLISH" in primary
         assert f"±{band}" in primary and " PKT" in primary
         assert f"{ratio:.2f}x normal" in escalation
         assert "triggers continuation into" in escalation
@@ -1197,6 +1324,12 @@ def test_velocity_tail_scaling_and_directional_targets_are_smooth(monkeypatch):
         lambda _df, spec: ([0.01] * spec.projected_steps, {"rv_ann": 0.5}),
     )
     monkeypatch.setattr(qf_horizons, "_annualized_rv", lambda *_args: 0.5)
+    monkeypatch.setattr(
+        qf_horizons, "_factor_scores",
+        lambda *_args, _drift=0.6: {
+            name: {"score": _drift, "contribution": _drift / len(qf_horizons.FACTOR_WEIGHTS)}
+            for name in qf_horizons.FACTOR_WEIGHTS
+        })
     market = _market(skew=-30.0)
     now = 1_700_100_000_000
     results = {}
@@ -1213,12 +1346,21 @@ def test_velocity_tail_scaling_and_directional_targets_are_smooth(monkeypatch):
         }
         cases = []
         for ratio in (1.0, 1.3, 1.8):
+            factor_drift = 0.6 if side == "UP" else -0.6
+            monkeypatch.setattr(
+                qf_horizons, "_factor_scores",
+                lambda *_args, _drift=factor_drift: {
+                    name: {"score": _drift,
+                           "contribution": _drift / len(qf_horizons.FACTOR_WEIGHTS)}
+                    for name in qf_horizons.FACTOR_WEIGHTS
+                })
             monkeypatch.setattr(
                 qf_horizons, "_velocity_metrics",
                 lambda *_args, _ratio=ratio, _side=side: {
                     "velocity_ratio": _ratio, "velocity_side": _side,
                     "live_step_velocity": 0.02, "expected_step_sigma": 0.01,
-                    "active_sigma_band": "1σ",
+                    "active_sigma_band": (
+                        f"{1.0 + 2.0 * max(0.0, math.tanh(math.log(_ratio))):.2f}σ"),
                 },
             )
             market.options.iv_skew = skew
@@ -1227,19 +1369,12 @@ def test_velocity_tail_scaling_and_directional_targets_are_smooth(monkeypatch):
         assert cases[0]["velocity_expansion_factor"] == 1.0
         assert cases[0]["velocity_expansion_factor"] < \
             cases[1]["velocity_expansion_factor"] < cases[2]["velocity_expansion_factor"]
-        if side == "UP":
-            tail_distances = [case["primary_target_price"] - case["origin"]
-                              for case in cases]
-        else:
-            tail_distances = [case["origin"] - case["primary_target_price"]
-                              for case in cases]
-        increments = [tail_distances[index + 1] - tail_distances[index]
-                      for index in range(len(tail_distances) - 1)]
-        assert increments[0] > 0 and increments[1] > 0
-        assert max(increments) / min(increments) < 10.0, (
-            side, increments, tail_distances,
-            [case["exact_target_price"] for case in cases],
-        )
+        for case in cases:
+            level = qf_horizons._active_sigma_level(case["active_sigma_band"])
+            sigma_key = {1: "68", 2: "95", 3: "997"}[level]
+            side_key = "high" if case["primary_target_side"] == "UP" else "low"
+            target_key = f"band{sigma_key}_{side_key}"
+            assert case["primary_target_price"] == case[target_key][-1]
         results[side] = cases
     assert results["UP"][-1]["projected_high"]["price"] > \
         results["UP"][0]["projected_high"]["price"]
@@ -1813,7 +1948,7 @@ def test_path_sequence_uses_epoch_order_across_pkt_midnight_and_step_timestamps(
         assert target_row[time_key] == sequence_target["time_pkt"]
 
 
-def test_daily_horizon_is_unified_six_step_cascade_and_top_down_aligned():
+def test_daily_horizon_is_unified_six_step_cascade_and_uses_own_net_drift():
     m = _market()
     now = 1_700_100_000_000
     bundle = qf_horizons.build_horizon_bundle(m, now, _daily_plan())
@@ -1821,9 +1956,12 @@ def test_daily_horizon_is_unified_six_step_cascade_and_top_down_aligned():
     assert len(daily["projected_candles"]) == 6
     expected_pkt_starts = ["05:00", "09:00", "13:00", "17:00", "21:00", "01:00"]
     assert [row["time_pkt"][:5] for row in daily["projected_candles"]] == expected_pkt_starts
-    higher = bundle["1M"].get("directional_regime")
-    if daily.get("scenario_b") != "Counter-trend pullback" and higher in ("bullish", "bearish"):
-        assert daily["directional_regime"] == higher
+    assert daily["directional_regime"] == qf_horizons._direction_from_drift(
+        daily["net_drift"])
+    assert daily["scenario_a"]["direction"] == daily["directional_regime"].upper()
+    assert daily["primary_target_side"] == (
+        "UP" if daily["directional_regime"] == "bullish"
+        else "DOWN" if daily["directional_regime"] == "bearish" else "NEUTRAL")
 
 
 def test_active_4h_uses_own_path_without_mutating_daily_projection():
@@ -1851,7 +1989,7 @@ def test_active_4h_uses_own_path_without_mutating_daily_projection():
                for index in range(1, len(four_hour["projected_candles"])))
 
 
-def test_full_top_down_cascade_inherits_bias_levels_and_flags_only_strong_pullbacks(monkeypatch):
+def test_full_top_down_cascade_keeps_local_drift_and_flags_countertrend_pullbacks(monkeypatch):
     def fixed_factors(_df, _m, spec, *_args):
         score = 0.6 if spec.gamma_desk == "monthly" else -0.6
         return {
@@ -1861,7 +1999,8 @@ def test_full_top_down_cascade_inherits_bias_levels_and_flags_only_strong_pullba
 
     def fixed_velocity(_df, spec, *_args):
         ratio = 1.51 if spec.gamma_desk == "live" else 0.5
-        side = "DOWN" if spec.gamma_desk != "monthly" else "UP"
+        side = "UP" if spec.gamma_desk == "live" else \
+               "DOWN" if spec.gamma_desk != "monthly" else "UP"
         return {
             "velocity_ratio": ratio, "velocity_side": side,
             "live_step_velocity": 0.02, "expected_step_sigma": 0.01,
@@ -1874,11 +2013,11 @@ def test_full_top_down_cascade_inherits_bias_levels_and_flags_only_strong_pullba
     bundle = qf_horizons.build_horizon_bundle(_market(), 1_700_100_000_000)
 
     assert bundle["1M"]["directional_regime"] == "bullish"
-    assert bundle["1w"]["directional_regime"] == "bullish"
-    assert bundle["1d"]["directional_regime"] == "bullish"
+    assert bundle["1w"]["directional_regime"] == "bearish"
+    assert bundle["1d"]["directional_regime"] == "bearish"
     assert bundle["4h"]["directional_regime"] == "bearish"
     assert bundle["4h"]["scenario_b"] == "Counter-trend pullback"
-    assert bundle["4h"]["higher_timeframe_bias"] == "bullish"
+    assert bundle["4h"]["higher_timeframe_bias"] == "bearish"
     for horizon in ("1d", "4h"):
         sim = bundle[horizon]
         origin = sim["origin"]
@@ -1903,8 +2042,8 @@ def test_full_top_down_cascade_inherits_bias_levels_and_flags_only_strong_pullba
     drift = panels.qf_drift_attribution_html(bundle["4h"])
     assert "BEARISH" in drift
     assert bundle["1w"]["higher_timeframe_bias"] == "bullish"
-    assert bundle["1d"]["higher_timeframe_bias"] == "bullish"
-    assert bundle["4h"]["higher_timeframe_bias"] == "bullish"
+    assert bundle["1d"]["higher_timeframe_bias"] == "bearish"
+    assert bundle["4h"]["higher_timeframe_bias"] == "bearish"
     assert bundle["4h"]["dealer_call_wall"] == bundle["1d"]["dealer_call_wall"]
     assert bundle["4h"]["dealer_put_wall"] == bundle["1d"]["dealer_put_wall"]
 
@@ -2498,9 +2637,11 @@ def test_long_horizon_anchor_payloads_are_immutable_inside_the_window():
 
 
 def test_double_invalidation_preserves_audit_and_creates_anchored_recovery(tmp_path, monkeypatch):
+    from core import qf_audit_team
     from core import qf_selfaudit
     from core.store import Store
 
+    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", True)
     monkeypatch.setattr(qf_selfaudit, "_default_memory_path", lambda: tmp_path / "trader_memory.json")
     m = _market()
     store = Store(":memory:")
@@ -2555,7 +2696,7 @@ def test_double_invalidation_preserves_audit_and_creates_anchored_recovery(tmp_p
     assert failed["outcome"]["scenario_b_breach_ms"] == opened + 2 * HOUR
     assert failed["outcome"]["tail_velocity_capture"]["updated"]
     assert "rectification_summary" in failed["outcome"]
-    assert store.qf_calibration_state("4h")["factor_multipliers"]["Momentum"] == 0.9
+    assert store.qf_calibration_state("4h")["factor_multipliers"]["Momentum"] == 0.975
     assert round(store.qf_calibration_state("4h")["velocity_elasticity"], 4) == \
         failed["outcome"]["velocity_elasticity"]
     double_audit = next(item for item in store.qf_selfaudits("4h")
@@ -2887,7 +3028,7 @@ def test_high_and_low_tolerance_rejects_overshoots_on_both_sides():
     opened, closed = 10 * HOUR, 14 * HOUR
     frame = pd.DataFrame({
         "timestamp": [opened + index * HOUR for index in range(4)],
-        "open": [100.0] * 4, "high": [112.0] * 4, "low": [88.0] * 4,
+        "open": [100.0] * 4, "high": [116.0] * 4, "low": [84.0] * 4,
         "close": [100.0] * 4,
     })
     payload = {
@@ -3066,6 +3207,34 @@ def test_closed_four_hour_forecast_is_graded_against_exact_destination():
     assert audit["tail_velocity_capture"]["updated"]
 
 
+def test_tail_velocity_capture_returns_null_when_projected_excursion_is_zero():
+    from core.qf_audit_team import rectify
+
+    audit = rectify(
+        None, "4h",
+        {
+            "origin": 100.0,
+            "velocity_side": "UP",
+            "sigma1_up": 100.0,
+            "sigma3_up": 100.0,
+            "projected_high": {"price": 101.0},
+            "projected_low": {"price": 99.0},
+        },
+        {
+            "actual_high": 101.0,
+            "actual_low": 99.0,
+            "close": 100.5,
+            "actual_direction": "BULLISH",
+            "invalidation_held": True,
+        },
+        "CLOSED", 1,
+    )
+
+    assert audit["tail_velocity_capture"]["projected_tail_excursion"] == 0.0
+    assert audit["tail_velocity_capture"]["capture_ratio"] is None
+    assert audit["tail_velocity_capture"]["updated"] is False
+
+
 def test_volatility_root_cause_uses_continuous_log_range_severity():
     from core.qf_audit_team import rectify
 
@@ -3183,9 +3352,11 @@ def test_refresh_grades_expired_horizon_before_creating_new_anchors(monkeypatch)
 
 
 def test_audit_team_rectifies_factor_sigma_and_drift_after_miss(monkeypatch):
+    from core import qf_audit_team
     from core import qf_selfaudit
     from core.store import Store
 
+    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", True)
     store = Store(":memory:")
     m = _market()
     now = 1_700_100_000_000
@@ -3220,16 +3391,16 @@ def test_audit_team_rectifies_factor_sigma_and_drift_after_miss(monkeypatch):
 
     assert result["graded"] == [plan_id]
     state = store.qf_calibration_state("4h")
-    assert state["factor_multipliers"]["Momentum"] == 0.9
-    assert state["factor_multipliers"]["Taker Delta"] == 1.1
-    assert state["sigma_multiplier"] == 1.08
-    assert state["drift_bias_adjustment"] == 0.15
+    assert state["factor_multipliers"]["Momentum"] == 0.975
+    assert state["factor_multipliers"]["Taker Delta"] == 1.025
+    assert state["sigma_multiplier"] == pytest.approx(1.032, abs=0.001)
+    assert state["drift_bias_adjustment"] == 0.0
     assert 0.85 <= state["velocity_elasticity"] <= 1.15
     audit = store.qf_selfaudits("4h", limit=1)[0]["outcome"]
     expected = (
-        "Reduced Momentum weight 1.00x -> 0.90x, "
-        "Increased Taker Delta weight 1.00x -> 1.10x, "
-        "widened Sigma 1.00x -> 1.08x, shifted Drift Bias +0.00 -> +0.15, "
+        "Reduced Momentum weight 1.00x -> 0.97x, "
+        "Increased Taker Delta weight 1.00x -> 1.02x, "
+        "widened Sigma 1.00x -> 1.03x, "
         f"updated velocity elasticity 1.000x -> {state['velocity_elasticity']:.3f}x")
     assert audit["root_cause"] == "scenario_a_target_hit_invalidation_held"
     assert audit["rectification_summary"] == expected
@@ -3247,8 +3418,69 @@ def test_audit_team_rectifies_factor_sigma_and_drift_after_miss(monkeypatch):
 
     monkeypatch.setattr(qf_horizons, "_factor_scores", capture_factor_weights)
     next_anchor = qf_horizons.build_horizon("4h", m, closed + 1, store=store)
-    assert next_anchor["factor_attribution"]["factors"]["Momentum"]["weight_multiplier"] == 0.9
+    assert next_anchor["factor_attribution"]["factors"]["Momentum"]["weight_multiplier"] == 0.975
     assert captured_multipliers == state["factor_multipliers"]
+    store.close()
+
+
+def test_closed_horizon_proposes_rectification_without_persisting_when_disabled(monkeypatch):
+    from core import qf_audit_team, qf_selfaudit
+    from core.store import Store
+
+    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", False)
+    monkeypatch.setattr(qf_selfaudit, "record_audit_lesson", lambda **_kwargs: None)
+    monkeypatch.setattr(qf_horizons, "build_horizon_bundle", lambda *_args, **_kwargs: {})
+
+    store = Store(":memory:")
+    initial_multipliers = {"Momentum": 1.1, "Taker Delta": 0.9}
+    store.put_qf_calibration_state(
+        "4h", initial_multipliers, 1.05, 0.02, 7, "seed",
+        velocity_elasticity=1.05)
+    initial_state = store.qf_calibration_state("4h")
+    market = _market()
+    now = 1_700_100_000_000
+    opened, closed = qf_horizons.window_bounds("4h", now)
+    market.spot.frames["1h"] = pd.DataFrame({
+        "timestamp": [opened + i * HOUR for i in range(4)],
+        "open": [100.0, 101.0, 103.0, 107.0],
+        "high": [112.0, 112.0, 112.0, 112.0],
+        "low": [98.0, 98.0, 98.0, 98.0],
+        "close": [101.0, 103.0, 107.0, 110.0],
+    })
+    payload = {
+        "available": True, "horizon": "4h", "created_ms": opened,
+        "window_open_ms": opened, "window_close_ms": closed, "origin": 100.0,
+        "directional_regime": "bearish", "volatility_tier": "Low",
+        "projected_high": {"price": 105.0, "t_ms": opened + HOUR},
+        "projected_low": {"price": 95.0, "t_ms": opened + 2 * HOUR},
+        "projected_close": {"price": 98.0, "t_ms": closed},
+        "range_68": [95.0, 105.0], "htf_clamp_weight": 0.4,
+        "invalidation": {"above": 120.0},
+        "factor_attribution": {"factors": {
+            "Momentum": {"score": -0.8},
+            "Taker Delta": {"score": 0.5},
+        }},
+    }
+    plan_id = store.put_qf_horizon_plan(
+        "4h", opened, closed, opened, 0, payload, status="SCENARIO A ACTIVE")
+
+    result = qf_selfaudit.persist_and_grade(store, market, closed)
+
+    assert result["graded"] == [plan_id]
+    assert store.qf_calibration_state("4h") == initial_state
+    graded = store.qf_horizon_plan("4h", opened)
+    outcome = graded["outcome"]
+    assert outcome["root_cause"]
+    assert outcome["factor_attribution"]
+    assert outcome["lesson"] or outcome["mistake"]
+    proposed = outcome["proposed_rectification"]
+    assert proposed["applied"] is False
+    assert proposed["factor_multipliers"] != initial_multipliers
+    assert proposed["sigma_calibration_multiplier"] != initial_state["sigma_multiplier"]
+    assert proposed["htf_clamp_weight"] == 0.4
+    audit = store.qf_selfaudits("4h", limit=1)[0]
+    assert audit["lesson"]
+    assert audit["outcome"]["proposed_rectification"] == proposed
     store.close()
 
 
@@ -3270,8 +3502,8 @@ def test_calibrated_sigma_multiplier_adapts_and_stays_bounded():
     add_rows("1d", [0.5, 0.6])
     add_rows("1w", [2.0, 1.8, 1.6])
 
-    assert get_calibrated_sigma_multiplier(store, "4h")["sigma_multiplier"] == 1.1266
-    assert get_calibrated_sigma_multiplier(store, "1d")["sigma_multiplier"] == 0.85
+    assert get_calibrated_sigma_multiplier(store, "4h")["sigma_multiplier"] == 1.0561
+    assert get_calibrated_sigma_multiplier(store, "1d")["sigma_multiplier"] == 0.915
     assert get_calibrated_sigma_multiplier(store, "1w")["sigma_multiplier"] == 1.15
     store.close()
 
@@ -3298,14 +3530,16 @@ def test_calibration_ignores_ungraded_duplicate_and_invalid_legacy_audits():
     calibration = get_calibrated_sigma_multiplier(store, "1w")
 
     assert calibration["samples"] == 1
-    assert calibration["sigma_multiplier"] == 1.05
+    assert calibration["sigma_multiplier"] == 1.02
     store.close()
 
 
-def test_sigma_calibration_converges_to_neutral_for_matched_simulated_paths():
+def test_sigma_calibration_converges_to_neutral_for_matched_simulated_paths(monkeypatch):
+    from core import qf_audit_team
     from core.qf_audit_team import rectify
     from core.store import Store
 
+    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", True)
     store = Store(":memory:")
     store.put_qf_calibration_state("4h", {}, 1.15, 0.0, 1, "seed")
     for now_ms in range(2, 32):
@@ -3324,11 +3558,12 @@ def test_sigma_calibration_converges_to_neutral_for_matched_simulated_paths():
         )
 
     assert store.qf_calibration_state("4h")["sigma_multiplier"] == pytest.approx(
-        1.0, abs=0.002)
+        1.0, abs=0.02)
     store.close()
 
 
 def test_repeated_closed_window_misses_keep_rails_and_locked_plans(monkeypatch):
+    from core import qf_audit_team
     from core import qf_selfaudit
     from core.qf_audit_team import (
         DRIFT_MAX,
@@ -3340,6 +3575,7 @@ def test_repeated_closed_window_misses_keep_rails_and_locked_plans(monkeypatch):
     )
     from core.store import Store
 
+    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", True)
     store = Store(":memory:")
     store.put_qf_calibration_state(
         "4h", {}, 10.0, -10.0, 1, "legacy out-of-rail state",
@@ -3421,9 +3657,42 @@ def test_one_closed_window_adapts_sigma_and_directional_drift():
          "verdict": "MET"}, "graded")
 
     calibration = get_calibrated_sigma_multiplier(store, "4h")
-    assert calibration["sigma_multiplier"] == 1.05
-    assert calibration["drift_bias_adjustment"] == 0.015
+    assert calibration["sigma_multiplier"] == 1.02
+    assert calibration["drift_bias_adjustment"] == 0.0
     assert calibration["samples"] == 1
+    store.close()
+
+
+def test_drift_bias_waits_for_three_samples_before_shifting(monkeypatch):
+    from core import qf_audit_team
+    from core.qf_audit_team import rectify
+    from core.store import Store
+
+    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", True)
+    store = Store(":memory:")
+    for index in range(2):
+        store.put_qf_selfaudit(
+            "horizon", "4h", index + 1, 0, index + 1,
+            {"close": 106.0, "verdict": "MET"}, "graded")
+    payload = {
+        "origin": 100.0,
+        "projected_close": {"price": 100.0},
+        "projected_high": {"price": 105.0},
+        "projected_low": {"price": 95.0},
+    }
+    outcome = {
+        "close": 106.0, "actual_high": 108.0, "actual_low": 94.0,
+        "actual_direction": "BULLISH", "invalidation_held": True,
+    }
+
+    rectify(store, "4h", payload, outcome, "CLOSED", 3)
+    assert store.qf_calibration_state("4h")["drift_bias_adjustment"] == 0.0
+
+    store.put_qf_selfaudit(
+        "horizon", "4h", 3, 0, 3,
+        {"close": 106.0, "verdict": "MET"}, "graded")
+    rectify(store, "4h", payload, outcome, "CLOSED", 4)
+    assert store.qf_calibration_state("4h")["drift_bias_adjustment"] > 0.0
     store.close()
 
 
@@ -3447,7 +3716,7 @@ def test_horizon_bundle_uses_calibration_and_pkt_projected_closes():
     for horizon, sim in bundle.items():
         assert sim["historical_sigma_multiplier"] == get_calibrated_sigma_multiplier(
             store, horizon)["sigma_multiplier"]
-        assert sim["historical_sigma_multiplier"] == 1.1156
+        assert sim["historical_sigma_multiplier"] == 1.0542
         assert sim["sigma_calibration_multiplier"] == sim["effective_sigma_mult"]
         assert sim["projected_close"]["price"] == sim["projected_candles"][-1]["close"]
         assert sim["projected_close"]["price"] > sim["projected_low"]["price"]

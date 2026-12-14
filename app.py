@@ -437,9 +437,10 @@ classification = (report.director.trap_classification
 st.session_state.setdefault("trap_sweep", None)
 from core import qf_alerts, qf_horizons, qf_selfaudit
 
+_qf_store_sync_error = None
 _qf_daily_rows = store.qf_plans(qf_alerts.qf.day_start(now_ms))
 _qf_daily_active = next((row for row in reversed(_qf_daily_rows)
-                         if row.get("status") == "active"), None)
+                         if str(row.get("status") or "").lower() == "active"), None)
 _qf_daily_context = _qf_daily_active.get("payload") if _qf_daily_active else None
 verdicts = {
     key: read_verdict(store, key, analysis, m, classification, now_ms)
@@ -510,6 +511,12 @@ with rail_slot:
     panels.render(panels.rail_style_html(
         [panels.rail_tone(verdicts.get(k), analyses.get(k)) for k in CATEGORIES],
         [CATEGORIES[k].chart_tf for k in CATEGORIES], dark, signal))
+if screen == "qf":
+    try:
+        store.sync()
+    except Exception as e:  # noqa: BLE001 - do not calibrate against a stale Turso replica
+        _qf_store_sync_error = f"Quant Forecast store refresh failed: {e}"
+        st.sidebar.warning(_qf_store_sync_error)
 
 
 def _data_stamp() -> str:
@@ -1438,12 +1445,28 @@ if screen == "qf":
         "The day's plan anchored at 05:00 PKT: direction or range, the one-line directive, the low and high "
         "with their times, the whole-day invalidation. Set your levels and walk away; the bot watches every "
         "minute and lights up Scenario B if the day's structure breaks."))
-    if st.button("Recalibrate Horizons", key="qf_recalibrate_horizons"):
-        _recalibrated, _recalibration_message = _recalibrate_missing_horizons()
-        if _recalibrated:
-            st.success(_recalibration_message)
-        else:
-            st.error(_recalibration_message)
+    _qf_recalibrate_col, _qf_reset_col = st.columns(2)
+    with _qf_recalibrate_col:
+        if st.button("Recalibrate Horizons", key="qf_recalibrate_horizons"):
+            if _qf_store_sync_error:
+                st.error("Recalibration was skipped because the persisted horizon plans could not be refreshed.")
+            else:
+                _recalibrated, _recalibration_message = _recalibrate_missing_horizons()
+                if _recalibrated:
+                    st.success(_recalibration_message)
+                else:
+                    st.error(_recalibration_message)
+    with _qf_reset_col:
+        if st.button("Reset Calibration to Neutral", key="qf_reset_calibration"):
+            if _qf_store_sync_error:
+                st.error("Calibration reset was skipped because the persisted store could not be refreshed.")
+            else:
+                try:
+                    qf_horizons.reset_qf_calibration_state(store, now_ms)
+                except Exception as e:  # noqa: BLE001 - report failed calibration writes
+                    st.error(f"Calibration reset failed: {type(e).__name__}: {e}")
+                else:
+                    st.success("All horizon calibration weights and biases were reset to neutral.")
     _qf_horizon_label = st.segmented_control(
         "Quant Forecast horizon",
         ["1-Hour", "4-Hour", "1-Day (24h)", "1-Week", "1-Month"],
@@ -1459,16 +1482,18 @@ if screen == "qf":
     _qf_horizon_rows = {}
     for _existing_horizon in ("1M", "1w", "1d", "4h", "1h"):
         _existing_open = qf_horizons.candle_open_ms(_existing_horizon, now_ms)
-        _existing_rows = store.qf_horizon_plans(
-            horizon=_existing_horizon, limit=10000)
-        _existing_row = panels.select_active_horizon_plan(
-            _existing_rows, _existing_horizon, _existing_open)
-        if _existing_row is None:
-            _existing_row = next(
-                (row for row in _existing_rows
-                 if int(row.get("window_open_ms") or 0) == _existing_open),
-                None,
-            )
+        _existing_row = store.qf_horizon_plan(_existing_horizon, _existing_open)
+        if _existing_row is None or str(_existing_row.get("status") or "").upper() == "SUPERSEDED":
+            _existing_rows = store.qf_horizon_plans(
+                horizon=_existing_horizon, limit=10000)
+            _existing_row = panels.select_active_horizon_plan(
+                _existing_rows, _existing_horizon, _existing_open)
+            if _existing_row is None:
+                _existing_row = next(
+                    (row for row in _existing_rows
+                     if int(row.get("window_open_ms") or 0) == _existing_open),
+                    None,
+                )
         if _existing_row is not None:
             _qf_horizon_rows[_existing_horizon] = _existing_row
     _qf_bundle = {
@@ -1540,9 +1565,7 @@ if screen == "qf":
         # The 1-Day sub-page is read from the worker-persisted daily plan.
         pass
 
-    _qf_day = qf_alerts.qf.day_start(now_ms)
-    _qf_today = store.qf_plans(_qf_day)
-    _qf_active = next((r for r in reversed(_qf_today) if r["status"] == "active"), None)
+    _qf_day, _qf_today, _qf_active = qf_horizons.load_daily_plan_window(store, now_ms)
     if _qf_active is None:
         st.info("No daily plan is stored yet. The worker creates one when a live price and at least "
                 "101 closed hourly candles are available.")

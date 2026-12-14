@@ -59,6 +59,19 @@ def test_a_call_heavy_book_is_positive_gamma_and_its_walls_are_the_heaviest_stri
     assert (p.call_wall, p.put_wall) == (105000.0, 95000.0)
 
 
+def test_gamma_walls_are_separated_by_spot_side_even_when_spot_strikes_tie():
+    chain = [
+        _opt(100000, "C", 100), _opt(101000, "C", 90),
+        _opt(100000, "P", 100), _opt(99000, "P", 90),
+    ]
+
+    p = gx.profile(chain, 100_000.0, NOW)
+
+    assert p.call_wall == 100_000.0
+    assert p.put_wall == 99_000.0
+    assert p.call_wall != p.put_wall
+
+
 def test_a_put_heavy_book_is_negative_gamma():
     p = gx.profile([_opt(100000, "P", 900), _opt(105000, "C", 100)], 100_000.0, NOW)
     assert p.regime == "negative" and p.net_gex_usd < 0

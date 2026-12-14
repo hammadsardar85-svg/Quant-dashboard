@@ -2,14 +2,21 @@
 from __future__ import annotations
 
 import math
+import os
 
-FACTOR_ALPHA = 0.20
+AUTO_RECTIFY_ENABLED = os.getenv("QF_AUTO_RECTIFY", "").strip().lower() == "true"
+FACTOR_ALPHA = 0.05
 FACTOR_MIN, FACTOR_MAX = 0.50, 1.50
+FACTOR_REGULARIZATION_ALPHA = 0.02
 SIGMA_MIN, SIGMA_MAX = 0.85, 1.15
 DRIFT_MIN, DRIFT_MAX = -0.15, 0.15
+DRIFT_ALPHA = 0.05
+DRIFT_REGULARIZATION_ALPHA = 0.02
+DRIFT_MIN_SAMPLES = 3
 VELOCITY_ELASTICITY_MIN, VELOCITY_ELASTICITY_MAX = 0.85, 1.15
 VELOCITY_ELASTICITY_DEFAULT = 1.0
 VELOCITY_ELASTICITY_ALPHA = 0.20
+SIGMA_ALPHA = 0.08
 
 
 def clamp_calibration(value: float, lower: float, upper: float) -> float:
@@ -121,7 +128,10 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
         old = clamp_calibration(multipliers.get(name, 1.0), FACTOR_MIN, FACTOR_MAX)
         target = (FACTOR_MIN if double_failure else
                   FACTOR_MAX if score * actual_sign > 0 else FACTOR_MIN)
-        new = clamp_calibration(old + FACTOR_ALPHA * (target - old), FACTOR_MIN, FACTOR_MAX)
+        new = clamp_calibration(
+            old + FACTOR_ALPHA * (target - old)
+            + FACTOR_REGULARIZATION_ALPHA * (1.0 - old),
+            FACTOR_MIN, FACTOR_MAX)
         multipliers[name] = round(new, 4)
         if abs(new - old) >= 0.00005:
             factor_changes.append((name, old, new))
@@ -140,7 +150,7 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
         actual_range * old_sigma / sigma_band_width
         if sigma_band_width > 0 and actual_range > 0 else old_sigma)
     new_sigma = clamp_calibration(
-        old_sigma + FACTOR_ALPHA * (sigma_target - old_sigma), SIGMA_MIN, SIGMA_MAX)
+        old_sigma + SIGMA_ALPHA * (sigma_target - old_sigma), SIGMA_MIN, SIGMA_MAX)
 
     try:
         old_drift = float(previous.get("drift_bias_adjustment", 0.0))
@@ -151,11 +161,23 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
     if isinstance(close_level, dict):
         close_level = close_level.get("price")
     actual_close = float(outcome.get("close") or 0.0)
+    drift_samples = 0
+    if store is not None:
+        drift_samples = sum(
+            1 for row in store.qf_selfaudits(horizon=horizon, limit=1000)
+            if (row.get("outcome") or {}).get("graded") is not False
+            and (row.get("outcome") or {}).get("audit_valid") is not False
+            and (row.get("outcome") or {}).get("close") is not None
+        )
     drift_target = ((actual_close - float(close_level)) / projected_range
                     if projected_range > 0 and actual_close > 0
                     and close_level is not None else old_drift)
+    if drift_samples < DRIFT_MIN_SAMPLES:
+        drift_target = old_drift
     new_drift = clamp_calibration(
-        old_drift + FACTOR_ALPHA * (drift_target - old_drift), DRIFT_MIN, DRIFT_MAX)
+        old_drift + DRIFT_ALPHA * (drift_target - old_drift)
+        + DRIFT_REGULARIZATION_ALPHA * (0.0 - old_drift),
+        DRIFT_MIN, DRIFT_MAX)
 
     try:
         old_elasticity = float(
@@ -190,7 +212,7 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
     one_sigma_excursion = max(0.0, velocity_sign * (one_sigma - origin))
     three_sigma_excursion = max(0.0, velocity_sign * (three_sigma - origin))
     projected_tail_excursion = max(
-        1e-6,
+        0.0,
         one_sigma_excursion + old_elasticity * tail_signal
         * (three_sigma_excursion - one_sigma_excursion),
     )
@@ -198,7 +220,9 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
         0.0,
         velocity_sign * ((actual_high if upward else actual_low) - origin),
     )
-    tail_capture_ratio = max(realized_tail_excursion, 1e-6) / projected_tail_excursion
+    tail_capture_ratio = (
+        realized_tail_excursion / projected_tail_excursion
+        if projected_tail_excursion > 0.0 else None)
     has_tail_observation = (
         outcome.get("actual_high", outcome.get("high")) is not None
         and outcome.get("actual_low", outcome.get("low")) is not None
@@ -212,14 +236,17 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
         str(horizon) in ("4h", "1d", "1w") and exact_target is not None
         and outcome.get("close") is not None and abs(exact_displacement) > 1e-6
     )
-    exact_capture_ratio = max(
-        actual_displacement / exact_displacement if exact_displacement else 0.0, 1e-6)
-    elasticity_capture_ratio = (exact_capture_ratio if has_exact_observation
-                                else tail_capture_ratio)
+    exact_capture_ratio = (
+        actual_displacement / exact_displacement
+        if has_exact_observation and exact_displacement != 0.0 else None)
+    elasticity_capture_ratio = (
+        exact_capture_ratio if exact_capture_ratio is not None
+        else tail_capture_ratio)
     has_elasticity_observation = has_tail_observation or has_exact_observation
     elasticity_log_target = (
         math.log(old_elasticity)
-        + VELOCITY_ELASTICITY_ALPHA * math.log(max(elasticity_capture_ratio, 1e-6)))
+        + VELOCITY_ELASTICITY_ALPHA * math.log(max(elasticity_capture_ratio, 1e-6))
+        if elasticity_capture_ratio is not None else math.log(old_elasticity))
     elasticity_target = clamp_calibration(
         math.exp(clamp_calibration(
             elasticity_log_target,
@@ -232,7 +259,8 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
     new_elasticity = clamp_calibration(
         old_elasticity + VELOCITY_ELASTICITY_ALPHA
         * (elasticity_target - old_elasticity)
-        if has_elasticity_observation else old_elasticity,
+        if has_elasticity_observation and elasticity_capture_ratio is not None
+        else old_elasticity,
         VELOCITY_ELASTICITY_MIN, VELOCITY_ELASTICITY_MAX,
     )
 
@@ -252,13 +280,22 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
             f"updated velocity elasticity {old_elasticity:.3f}x -> {new_elasticity:.3f}x")
     rectification_summary = (", ".join(changes) if changes
                              else "No parameter changes (within calibration bounds)")
-    if store is not None:
+    if store is not None and AUTO_RECTIFY_ENABLED:
         store.put_qf_calibration_state(
             horizon, multipliers, new_sigma, new_drift, now_ms, rectification_summary,
             velocity_elasticity=new_elasticity)
+    proposed_rectification = {
+        "factor_multipliers": multipliers,
+        "sigma_calibration_multiplier": round(new_sigma, 4),
+        "drift_bias_adjustment": round(new_drift, 4),
+        "velocity_elasticity": round(new_elasticity, 4),
+        "htf_clamp_weight": payload.get("htf_clamp_weight"),
+        "applied": AUTO_RECTIFY_ENABLED,
+    }
     return {
         "root_cause": root_cause,
         "rectification_summary": rectification_summary,
+        "proposed_rectification": proposed_rectification,
         "factor_attribution": {
             name: ("downweighted after double scenario failure" if double_failure else
                    "predicted correctly" if float(signal.get("score") or 0.0) * actual_sign > 0
@@ -283,9 +320,12 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
             "realized_velocity_ratio": round(realized_velocity, 6),
             "projected_tail_excursion": round(projected_tail_excursion, 6),
             "realized_tail_excursion": round(realized_tail_excursion, 6),
-            "capture_ratio": round(tail_capture_ratio, 6),
+            "capture_ratio": (
+                round(tail_capture_ratio, 6)
+                if tail_capture_ratio is not None else None),
             "exact_level_capture_ratio": round(exact_capture_ratio, 6)
             if has_exact_observation else None,
-            "updated": bool(has_elasticity_observation),
+            "updated": bool(
+                has_elasticity_observation and elasticity_capture_ratio is not None),
         },
     }

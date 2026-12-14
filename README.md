@@ -195,7 +195,10 @@ from locked weekly/monthly structure or a dealer wall and do not alter the highe
 The daily plan prefers at least 550 hourly candles, but can fit from 101 closed hourly candles when a
 provider returns a shorter history. The spot chain tries fallback venues for deeper hourly history and
 fills missing hourly bars by aggregating actual 15-minute OHLCV candles. Refreshing data, running analysis,
-or choosing **Recalibrate Horizons** backfills missing current 1h, 4h and 1d horizon rows.
+or choosing **Recalibrate Horizons** backfills missing current 1h, 4h and 1d horizon rows. The
+Quant Forecast screen refreshes its Turso replica before reading locked plans; **Reset Calibration to
+Neutral** restores every horizon's persisted factor weights, sigma, drift and velocity elasticity to
+neutral without deleting audit history.
 
 ## SMC and liquidity protocols
 

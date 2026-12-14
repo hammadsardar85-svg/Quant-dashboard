@@ -533,6 +533,8 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
     range68 = payload.get("range_68") or ()
     range_width = (max(0.0, float(range68[1]) - float(range68[0]))
                    if isinstance(range68, (list, tuple)) and len(range68) >= 2 else 0.0)
+    projected_range = max(0.0, projected_hi - projected_lo)
+    range_tolerance = max(0.25 * projected_range, 0.005 * origin)
     actual_in_range = (projected_lo <= end <= projected_hi
                        or (range_width > 0 and abs(end - origin) <= 0.5 * range_width))
     actual_direction = ("BULLISH" if end > origin else
@@ -552,6 +554,8 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         projected_hi > 0 and abs(hi - projected_hi) / projected_hi <= 0.005)
     low_hit_0_5pct = (
         projected_lo > 0 and abs(lo - projected_lo) / projected_lo <= 0.005)
+    high_hit = high_hit_0_5pct or abs(hi - projected_hi) <= range_tolerance
+    low_hit = low_hit_0_5pct or abs(lo - projected_lo) <= range_tolerance
 
     def error(actual_value: float, projected_value: float | None) -> tuple[float | None, float | None]:
         if projected_value is None or projected_value == 0:
@@ -719,9 +723,9 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
     issues = []
     if not direction_hit:
         issues.append(f"close did not match the predicted {predicted_direction.lower()} bias")
-    if not high_hit_0_5pct:
+    if not high_hit:
         issues.append(f"high missed by {abs(high_error_pct):.2f}%")
-    if not low_hit_0_5pct:
+    if not low_hit:
         issues.append(f"low missed by {abs(low_error_pct):.2f}%")
     if close_error_pct is not None and abs(close_error_pct) > 0.5:
         issues.append(f"close error was {abs(close_error_pct):.2f}%")
@@ -789,10 +793,12 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
              and float(after_activation["low"].astype(float).min()) <= float(invalidation_b["below"]))
             or (invalidation_b.get("above") is not None
                 and float(after_activation["high"].astype(float).max()) >= float(invalidation_b["above"]))),
-        "high_hit": bool(high_hit_0_5pct),
-        "low_hit": bool(low_hit_0_5pct),
+        "high_hit": bool(high_hit),
+        "low_hit": bool(low_hit),
         "high_hit_0_5pct": bool(high_hit_0_5pct),
         "low_hit_0_5pct": bool(low_hit_0_5pct),
+        "high_tolerance_usd": round(range_tolerance, 2),
+        "low_tolerance_usd": round(range_tolerance, 2),
         "high_error_usd": high_error_usd,
         "high_error_pct": high_error_pct,
         "low_error_usd": low_error_usd,
@@ -965,10 +971,10 @@ def _historical_calibration(store, horizon: str) -> dict[str, Any]:
             break
     sigma_multiplier = 1.0
     for ratio in reversed(ratios):
-        sigma_multiplier = 0.75 * sigma_multiplier + 0.25 * ratio
+        sigma_multiplier = 0.90 * sigma_multiplier + 0.10 * ratio
         sigma_multiplier = clamp_calibration(sigma_multiplier, SIGMA_MIN, SIGMA_MAX)
     drift_bias_adjustment = 0.0
-    if drift_errors:
+    if len(drift_errors) >= 3:
         signs = [1 if error > 0 else -1 for error in drift_errors if error != 0]
         if signs:
             dominant_sign = 1 if sum(signs) > 0 else -1

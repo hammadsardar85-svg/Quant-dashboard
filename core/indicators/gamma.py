@@ -127,8 +127,20 @@ def profile(items: list[dict], spot: float | None, now_ms: int, horizon_days: fl
 
     net, calls, puts = _gex(rows, spot)
     near = lambda k: abs(k - spot) <= WALL_RANGE * spot  # noqa: E731
-    call_wall = max((k for k in calls if near(k)), key=lambda k: calls[k], default=None)
-    put_wall = max((k for k in puts if near(k)), key=lambda k: puts[k], default=None)
+    call_candidates = [k for k in calls if near(k) and k >= spot]
+    put_candidates = [k for k in puts if near(k) and k <= spot]
+    call_wall = max(call_candidates, key=lambda k: calls[k], default=None)
+    put_wall = max(put_candidates, key=lambda k: puts[k], default=None)
+    if call_wall is not None and call_wall == put_wall:
+        call_alternatives = [k for k in call_candidates if k != call_wall]
+        put_alternatives = [k for k in put_candidates if k != put_wall]
+        if call_alternatives and (not put_alternatives or
+                                  calls[call_wall] >= puts[put_wall]):
+            put_wall = max(put_alternatives, key=lambda k: puts[k])
+        elif put_alternatives:
+            call_wall = max(call_alternatives, key=lambda k: calls[k])
+        else:
+            put_wall = None
     strikes = {k for k in list(calls) + list(puts) if near(k)}
     max_gamma = max(strikes, key=lambda k: abs(calls.get(k, 0.0) - puts.get(k, 0.0)), default=None)
 

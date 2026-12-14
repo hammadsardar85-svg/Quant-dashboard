@@ -26,7 +26,7 @@ from papu.audit_bridge import (
 from papu.confluence_puzzle import synthesize
 from papu.discord_voice import dispatch_papu_brief, resolve_discord_webhook
 from papu.memory import PapuMemory, resolve_turso_settings
-from papu.quant_reader import read_quant_context
+from papu.quant_reader import HORIZONS, read_quant_context
 from papu.self_trainer import run_if_due
 
 LOGGER = logging.getLogger("papu.runner")
@@ -125,6 +125,10 @@ class _UnavailableReadOnlyQFStore:
     backend = "unavailable"
 
     @staticmethod
+    def qf_horizon_snapshot(now_ms: int, horizons: tuple[str, ...] | list[str]):
+        return {}
+
+    @staticmethod
     def qf_horizon_plan(horizon: str, window_open_ms: int):
         return None
 
@@ -158,7 +162,7 @@ def _read_only_qf_store():
         store = Store(readonly=True)
     except (OSError, sqlite3.Error) as exc:
         LOGGER.warning(
-            "QF persisted plans/audits unavailable; computing from live snapshot only "
+            "QF persisted plans/audits unavailable; Papu dispatch will be blocked "
             "(%s: %s)", type(exc).__name__, exc)
         return _UnavailableReadOnlyQFStore(), False
     note = getattr(store, "turso_note", None)
@@ -185,6 +189,16 @@ def run_cycle(now_ms: int | None = None, market=None, memory=None,
             qf_store.sync(min_gap_s=120)
         quant = read_quant_context(snapshot, current_ms, qf_store=qf_store)
         forecasts = quant["forecasts"]
+        unavailable_horizons = [
+            horizon for horizon in HORIZONS
+            if not forecasts.get(horizon, {}).get("available")
+            or not forecasts.get(horizon, {}).get("covers_now")
+        ]
+        if unavailable_horizons:
+            raise RuntimeError(
+                "Papu dispatch blocked: active shared QF plans missing or stale for "
+                + ", ".join(unavailable_horizons)
+            )
         self_study = run_if_due(memory, now_ms=current_ms)
         if self_study.get("due"):
             LOGGER.info(

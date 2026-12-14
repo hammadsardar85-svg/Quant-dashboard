@@ -54,12 +54,20 @@ INSTRUCTIONS = ("Read-only access to a BTC Trap Intelligence dashboard: the day'
 log = logging.getLogger("mcp_server")
 READ_CACHE_TTL_SECONDS = 15.0
 _READ_CACHE_MAX_ENTRIES = 256
+READ_THROUGH_TOOLS = frozenset({
+    "todays_plan", "plan_status", "forecast_record", "recent_alerts", "monday_plan", "desk_anchors",
+    "trap_reports", "trap_report", "desk_calls", "traps", "trade_journal",
+    "order_book", "recon_windows", "horizon_plans", "horizon_plan", "_market_snapshot",
+})
 _read_cache: dict[tuple, tuple[float, object]] = {}
 _read_cache_lock = threading.RLock()
 
 
 def _cached_read(store: Store, function, *args, **kwargs):
-    """Serialize shared-store access and cache a read-only tool result briefly."""
+    """Cache stable reads briefly; always read mutable store state through to the primary."""
+    if getattr(function, "__name__", "") in READ_THROUGH_TOOLS:
+        with _read_cache_lock:
+            return function(store, *args, **kwargs)
     call = json.dumps([args, kwargs], sort_keys=True, default=repr, separators=(",", ":"))
     key = (id(store), id(function), call)
     with _read_cache_lock:
@@ -156,7 +164,7 @@ def build(store: Store) -> MCPServer:
         projected high and low with their hours, the whole-day invalidation, the 24 projected hourly candles,
         the timeline tree, the trade directive, the Monday plan, the self-audit and the raw-math drawer.
         Compact mode omits verbose candle, step, and sweep lists; pass `compact=false` for full lists.
-        `day_utc` ('YYYY-MM-DD') reads a past day; empty is today."""
+        `day_utc` accepts an ISO date or timestamp for a past day; empty is today."""
         result = _cached_read(store, mcp_tools.todays_plan, day_utc)
         if not result.get("available"):
             return _no_stored_row()
@@ -276,7 +284,7 @@ def build(store: Store) -> MCPServer:
 
     @mcp.tool()
     def market_snapshot() -> dict:
-        """One cached, thread-safe read of the active 1h, 4h, 1d, 1w and 1M plans, plan status,
+        """One fresh, thread-safe read of the active 1h, 4h, 1d, 1w and 1M plans, plan status,
         latest order-book report, active traps and the ten newest alerts."""
         return _cached_read(store, _market_snapshot)
 

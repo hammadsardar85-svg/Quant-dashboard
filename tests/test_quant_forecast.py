@@ -451,7 +451,8 @@ def test_the_chart_and_panels_build_from_a_plan():
     assert all("title" not in ln for ln in payload["lines"])
     html_dark = build_qf_chart_html(p, df, dark=False, now_ms=DAY0)
     assert "__PAYLOAD__" not in html_dark and "#16181A" in html_dark, "the chart is the dark terminal in light mode too"
-    assert "fillText(b.label" not in html_dark and "title: l.title || ''" in html_dark
+    assert "fillText(b.label" not in html_dark
+    assert "layoutPriceBadges" in html_dark and "axisLabelVisible: false" in html_dark
     assert "upColor: 'rgba(70,150,120,0.28)'" in html_dark
     assert "borderUpColor: 'rgba(110,190,160,0.95)'" in html_dark
     assert "P.proj" in html_dark and "glow" not in html_dark and "expansion" not in html_dark

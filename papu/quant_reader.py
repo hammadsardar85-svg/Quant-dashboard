@@ -112,7 +112,7 @@ def _finite(value):
 
 
 def _quantitative_shape(sim: dict, live_spot: float | None) -> dict:
-    """Derive live sigma tests and the first projected band touch from a fresh QF path."""
+    """Derive live sigma tests and the first projected band touch from a stored QF path."""
     origin = _finite(sim.get("origin"))
     band_1 = (sim.get("range_68") or [])
     band_2 = (sim.get("range_95") or [])
@@ -229,7 +229,7 @@ def _quantitative_shape(sim: dict, live_spot: float | None) -> dict:
 
 
 def read_quant_context(m, now_ms: int, qf_store=None) -> dict:
-    """Build fresh horizons and read audits without replaying stored forecast plans or writing QF state.
+    """Read active stored horizons and audits without writing QF state.
 
     If no Store is supplied, a temporary ``Store(readonly=True)`` is opened and closed. A supplied
     store must advertise read-only mode to prevent accidental access through the app's writable store.
@@ -243,7 +243,31 @@ def read_quant_context(m, now_ms: int, qf_store=None) -> dict:
     try:
         from core import qf_horizons, qf_selfaudit
 
-        bundle = qf_horizons.build_horizon_bundle(m, now_ms, store=qf_store)
+        stored_rows = qf_store.qf_horizon_snapshot(now_ms, HORIZONS)
+        bundle = {}
+        for horizon in HORIZONS:
+            row = stored_rows.get(horizon) or {}
+            source = qf_horizons.json_safe_copy(row.get("payload") or {})
+            window_open_ms = row.get("window_open_ms")
+            window_close_ms = row.get("window_close_ms")
+            covers_now = (
+                window_open_ms is not None
+                and window_close_ms is not None
+                and int(window_open_ms) <= int(now_ms) < int(window_close_ms)
+            )
+            status = str(row.get("status") or source.get("plan_status")
+                         or "SCENARIO A ACTIVE")
+            source.update({
+                "horizon": horizon,
+                "plan_status": status,
+                "window_open_ms": window_open_ms,
+                "window_close_ms": window_close_ms,
+                "version": row.get("version"),
+                "covers_now": covers_now,
+                "available": bool(source.get("available")) and covers_now,
+            })
+            bundle[horizon] = source
+
         try:
             raw_order_book = qf_store.book_report(now_ms=now_ms, spot=m.spot.last)
         except Exception:
@@ -280,6 +304,7 @@ def read_quant_context(m, now_ms: int, qf_store=None) -> dict:
             forecasts[horizon] = {
                 "horizon": horizon,
                 "available": bool(source.get("available")),
+                "covers_now": bool(source.get("covers_now")),
                 "plan_status": status,
                 "active_scenario": "Scenario B" if status.upper().startswith("SCENARIO B") else "Scenario A",
                 "active_scenario_view": active_view,

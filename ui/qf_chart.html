@@ -1,7 +1,8 @@
 <!doctype html><html><head><meta charset="utf-8">
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
-<style>html,body{margin:0;padding:0;background:__PANEL__;font-family:Barlow,system-ui,sans-serif}#chart{width:100%;height:__HEIGHT__px}#legend{position:absolute;z-index:3;left:8px;top:8px;padding:5px 8px;border:1px solid rgba(128,128,128,.35);border-radius:4px;font:11px Barlow,system-ui,sans-serif;max-width:90%}#tooltip{position:absolute;z-index:4;display:none;pointer-events:none;padding:7px 9px;border:1px solid rgba(128,128,128,.45);border-radius:4px;background:rgba(15,20,28,.94);color:#fff;font:11px Barlow,system-ui,sans-serif;line-height:1.5;white-space:nowrap}</style>
+<style>html,body{margin:0;padding:0;background:__PANEL__;font-family:Barlow,system-ui,sans-serif}#chart{width:100%;height:__HEIGHT__px}#legend{position:absolute;z-index:3;left:8px;top:8px;padding:5px 8px;border:1px solid rgba(128,128,128,.35);border-radius:4px;font:11px Barlow,system-ui,sans-serif;max-width:90%}#price-badges{position:absolute;z-index:3;top:0;right:0;width:124px;height:__HEIGHT__px;pointer-events:none;overflow:hidden}.price-badge{position:absolute;right:2px;box-sizing:border-box;max-width:122px;padding:2px 4px;border-left:2px solid;font:10px Barlow,system-ui,sans-serif;line-height:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:rgba(15,20,28,.92);transform:translateY(-50%)}#tooltip{position:absolute;z-index:4;display:none;pointer-events:none;padding:7px 9px;border:1px solid rgba(128,128,128,.45);border-radius:4px;background:rgba(15,20,28,.94);color:#fff;font:11px Barlow,system-ui,sans-serif;line-height:1.5;white-space:nowrap}</style>
 <script src="__LIB__"></script></head><body><div id="chart"></div>
+<div id="price-badges"></div>
 <div id="legend">Projected candles · Green: bullish · Red: bearish · ◇ Prime volatility · ● Pivot / reversal</div>
 <div id="tooltip"></div>
 <script>
@@ -42,11 +43,12 @@ const chart = LW.createChart(el, {
   localization: { timeFormatter: full },
   crosshair: { mode: 0 }, handleScroll: { vertTouchDrag: false },
 });
-let real = null;
+let real = null, badgeSeries = null;
 if (P.candles && P.candles.length) {
   real = chart.addSeries(LW.CandlestickSeries, { upColor: T.panel, downColor: T.down, borderVisible: true,
     borderUpColor: T.up, borderDownColor: T.down, wickUpColor: T.up, wickDownColor: T.down,
     priceLineVisible: false, lastValueVisible: false });
+  badgeSeries = real;
   real.setData(P.candles.concat(P.whitespace));
 }
 if (P.projectedOnly && P.previousWindow && P.previousWindow.candles.length) {
@@ -75,6 +77,7 @@ if (P.projectedOnly && P.previousWindow && P.previousWindow.candles.length) {
 if (!P.projectedOnly && P.path && P.path.length) {
   const median = chart.addSeries(LW.LineSeries, { color: T.accent, lineWidth: 2,
     priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, title: 'Median trajectory' });
+  if (!badgeSeries) badgeSeries = median;
   median.setData(P.path);
   class ConeRenderer {
     constructor(bands) { this._bands = bands; }
@@ -139,11 +142,11 @@ if (!P.projectedOnly && P.path && P.path.length) {
       crosshairMarkerVisible: false, title });
     series.setData(P[key] || []);
   });
-  (P.dealerLevels || []).forEach(level => real && real.createPriceLine({
-    price: level.price, color: level.color, lineWidth: 1, lineStyle: LW.LineStyle.Dotted,
-    priceLineVisible: true, axisLabelVisible: true, title: el.clientWidth < 640 ? '' : level.title
-  }));
 }
+if (real || badgeSeries) (P.dealerLevels || []).forEach(level => (real || badgeSeries).createPriceLine({
+  price: level.price, color: level.color, lineWidth: 1, lineStyle: LW.LineStyle.Dotted,
+  priceLineVisible: true, axisLabelVisible: false
+}));
 // TradingView-style projected OHLC candlesticks, directly after the real history.
 if (P.projectedOnly && P.projectedCandles && P.projectedCandles.length) {
   const pc = chart.addSeries(LW.CandlestickSeries, {
@@ -151,6 +154,7 @@ if (P.projectedOnly && P.projectedCandles && P.projectedCandles.length) {
     borderVisible: true, borderUpColor: 'rgba(110,190,160,0.95)', borderDownColor: 'rgba(220,120,120,0.95)',
     wickUpColor: 'rgba(110,190,160,0.95)', wickDownColor: 'rgba(220,120,120,0.95)',
     priceLineVisible: false, lastValueVisible: false });
+  if (!badgeSeries) badgeSeries = pc;
   pc.setData(P.projectedCandles.map(c => ({time:c.time, open:c.open, high:c.high, low:c.low, close:c.close})));
   if (typeof pc.setMarkers === 'function') {
     pc.setMarkers(P.projectedCandles.filter(c => c.prime || c.pivot).map(c => ({
@@ -162,16 +166,18 @@ if (P.projectedOnly && P.projectedCandles && P.projectedCandles.length) {
     })));
   }
 }
-// right-axis badges: the price lines carry no title, only their axis label. A price line does not stretch
-// the scale, so each badge also gets an invisible series across the forecast, which keeps it on screen.
+// Price badges use explicit pixel spacing so nearby levels remain readable.
 const lastT = P.whitespace.length ? P.whitespace[P.whitespace.length - 1].time : (P.candles.length ? P.candles[P.candles.length - 1].time : P.origin);
-if (P.projectedOnly) P.lines.forEach(l => {
-  real.createPriceLine({ price: l.price, color: l.color, lineWidth: l.style === 'solid' ? 2 : 1,
-    lineStyle: l.style === 'solid' ? LW.LineStyle.Solid : LW.LineStyle.Dotted,
-    axisLabelVisible: true, title: l.title || '' });
-  if (['invalidation', 'high', 'low', 'range', 'projectedClose', 'exactTarget', 'primaryLiqMagnet'].includes(l.kind) && lastT > P.origin) {
+P.lines.forEach(l => {
+  if (real || badgeSeries) (real || badgeSeries).createPriceLine({ price: l.price, color: l.color, lineWidth: l.style === 'solid' ? 2 : 1,
+    lineStyle: l.style === 'solid' ? LW.LineStyle.Solid
+      : l.style === 'dashed' ? LW.LineStyle.Dashed : LW.LineStyle.Dotted,
+    axisLabelVisible: false });
+  if (['invalidation', 'high', 'low', 'range', 'projectedClose', 'exactTarget',
+       'scenarioBTarget', 'spot', 'primaryLiqMagnet'].includes(l.kind) && lastT > P.origin) {
     const keep = chart.addSeries(LW.LineSeries, { color: 'rgba(0,0,0,0)', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
     keep.setData([{ time: P.origin, value: l.price }, { time: lastT, value: l.price }]);
+    if (!badgeSeries) badgeSeries = keep;
   }
 });
 // bands: chop windows, the air pockets and estimated liquidation zones - all faint, all behind the candles
@@ -250,6 +256,39 @@ if (P.projectedOnly) chart.subscribeCrosshairMove(param => {
   tooltip.style.top = Math.max(8, param.point.y - tooltip.offsetHeight - 12) + 'px';
 });
 chart.timeScale().fitContent();
-new ResizeObserver(() => { chart.applyOptions({ width: el.clientWidth }); chart.timeScale().fitContent(); }).observe(el);
+const badgeContainer = document.getElementById('price-badges');
+function layoutPriceBadges() {
+  if (!badgeSeries || !badgeContainer) return;
+  const height = el.clientHeight, top = 9, bottom = height - 9;
+  const items = (P.axisBadges || []).map(b => ({
+    ...b, y: badgeSeries.priceToCoordinate(Number(b.price)),
+  })).filter(b => Number.isFinite(b.y)).sort((a, b) => a.y - b.y);
+  badgeContainer.replaceChildren();
+  if (!items.length) return;
+  const gap = Math.min(20, (bottom - top) / Math.max(items.length - 1, 1));
+  const positions = items.map((item, index) => Math.max(item.y, top + index * gap));
+  const overflow = positions[positions.length - 1] - bottom;
+  if (overflow > 0) positions.forEach((value, index) => positions[index] = value - overflow);
+  for (let index = positions.length - 2; index >= 0; index--)
+    positions[index] = Math.min(positions[index], positions[index + 1] - gap);
+  const topShift = Math.max(0, top - positions[0]);
+  if (topShift) positions.forEach((value, index) => positions[index] = value + topShift);
+  items.forEach((item, index) => {
+    const badge = document.createElement('div');
+    badge.className = 'price-badge';
+    badge.style.top = positions[index] + 'px';
+    badge.style.color = item.color;
+    badge.style.borderColor = item.color;
+    badge.textContent = item.title + ' $' + Number(item.price).toLocaleString(undefined, {maximumFractionDigits: 2});
+    badgeContainer.appendChild(badge);
+  });
+}
+chart.timeScale().subscribeVisibleLogicalRangeChange(layoutPriceBadges);
+new ResizeObserver(() => {
+  chart.applyOptions({ width: el.clientWidth });
+  chart.timeScale().fitContent();
+  layoutPriceBadges();
+}).observe(el);
+layoutPriceBadges();
 })();
 </script></body></html>

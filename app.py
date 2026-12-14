@@ -1548,6 +1548,7 @@ if screen == "qf":
         qf_horizons.apply_active_scenario(
             _qf_sim, str(_qf_sim.get("plan_status") or "SCENARIO A ACTIVE"),
             _qf_bundle, preserve_persisted=True)
+        _qf_sim["current_spot"] = m.spot.last
         if not _qf_sim.get("available"):
             st.info("No stored forecast is available for this horizon yet. "
                     "The worker will create it at the next scheduled PKT anchor.")
@@ -1603,6 +1604,7 @@ if screen == "qf":
             qf_horizons.apply_active_scenario(
                 _qf_1d_sim, str(_qf_1d_sim.get("plan_status") or "SCENARIO A ACTIVE"),
                 _qf_bundle, preserve_persisted=True)
+            _qf_1d_sim["current_spot"] = m.spot.last
             if "DOUBLE INVALIDATION" in str(_qf_1d_sim.get("plan_status") or "").upper():
                 st.error("DRAWING BOARD / STAND-DOWN · Both locked scenarios failed. "
                          "No new directional call until the next scheduled PKT anchor.")
@@ -1648,6 +1650,7 @@ if screen == "qf":
         qf_horizons.apply_active_scenario(
             _qf_1d_sim, str(_qf_1d_sim.get("plan_status") or "SCENARIO A ACTIVE"),
             _qf_bundle, preserve_persisted=True)
+        _qf_1d_sim["current_spot"] = m.spot.last
         if "DOUBLE INVALIDATION" in str(_qf_1d_sim.get("plan_status") or "").upper():
             st.error("DRAWING BOARD / STAND-DOWN · Both locked scenarios failed. "
                      "No new directional call until the next scheduled PKT anchor.")

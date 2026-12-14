@@ -55,11 +55,20 @@ def _default(o):
 
 
 def parse_day(day_utc: str | None, now_ms: int) -> int:
-    """A 'YYYY-MM-DD' date to its 00:00 UTC day start; today's when empty."""
+    """Normalize a date or ISO timestamp to its 00:00 UTC day start."""
     if not day_utc:
         return day_start(now_ms)
-    d = dt.datetime.strptime(day_utc.strip(), "%Y-%m-%d").replace(tzinfo=dt.timezone.utc)
-    return int(d.timestamp() * 1000)
+    value = day_utc.strip()
+    try:
+        parsed = (dt.datetime.combine(dt.date.fromisoformat(value), dt.time(),
+                                      tzinfo=dt.timezone.utc)
+                  if len(value) == 10 else
+                  dt.datetime.fromisoformat(value.replace("Z", "+00:00")))
+    except ValueError as exc:
+        raise ValueError("day_utc must be an ISO date or timestamp") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return day_start(int(parsed.timestamp() * 1000))
 
 
 def _alerts_for(store, day_ms: int) -> list[dict]:
@@ -93,17 +102,24 @@ def _row_summary(r: dict) -> dict:
             "closed_reason": r.get("closed_reason"), "outcome": r.get("outcome")}
 
 
+def _daily_plan_rows(store, day: int) -> tuple[list[dict], dict | None]:
+    from core.qf_horizons import load_daily_plan_window
+
+    _, rows, active = load_daily_plan_window(store, day)
+    return rows, active
+
+
 def todays_plan(store, day_utc: str | None = None, now_ms: int | None = None) -> dict:
     """The day's Quant Forecast plan in the schema-v7 JSON the dashboard offers for download, plus a small
     `store` block (the row it came from and the day's other plans). The active plan when the day has one,
     else the day's last plan (a past day: the one that finished it)."""
     now = _now(now_ms)
     day = parse_day(day_utc, now)
-    rows = store.qf_plans(day)
+    rows, active = _daily_plan_rows(store, day)
     if not rows:
         return {"available": False, "day_utc": _iso(day), "reason": "no plan for this day (a plan is made on the "
                 "first pass after 00:00 UTC that has a live price and three weeks of hourly candles)"}
-    row = next((r for r in reversed(rows) if r["status"] == "active"), rows[-1])
+    row = active or rows[-1]
     sent = _alerts_for(store, day)
     status = tier_status(row, sent)
     week = store.qf_week(qf_weekly.week_start(day))
@@ -111,6 +127,7 @@ def todays_plan(store, day_utc: str | None = None, now_ms: int | None = None) ->
                              qf_alerts.live_record(store), now, None,
                              store.book_report(now_ms=now),
                              week=week["payload"] if week else None, self_audit=qf_selfaudit.latest(store, now))
+    out["available"] = True
     out["store"] = {"day_utc": _iso(day), "served_from": _row_summary(row),
                     "plans_this_day": [_row_summary(r) for r in rows]}
     return _clean(out)
@@ -122,11 +139,10 @@ def plan_status(store, now_ms: int | None = None) -> dict:
     and every alert the bot sent for the day, oldest first."""
     now = _now(now_ms)
     day = day_start(now)
-    rows = store.qf_plans(day)
+    rows, active = _daily_plan_rows(store, day)
     sent = _alerts_for(store, day)
     out = {"day_utc": _iso(day), "now_utc": _iso(now), "plans": [_row_summary(r) for r in rows],
            "alerts_today": [{"time_utc": _iso(a["ts_ms"]), "kind": _alert_kind(a), "headline": a["headline"]} for a in sent]}
-    active = next((r for r in reversed(rows) if r["status"] == "active"), None)
     if active is None:
         out["active"] = None
         out["note"] = ("no plan yet today" if not rows else "the day's last plan is closed; the next plan comes at 00:00 UTC")

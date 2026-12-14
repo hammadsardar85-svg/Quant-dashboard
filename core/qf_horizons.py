@@ -208,6 +208,10 @@ def _primary_target_from_bands(sim: dict) -> tuple[float | None, str]:
 
 def _sync_primary_target(sim: dict) -> None:
     price, side = _primary_target_from_bands(sim)
+    if str(sim.get("horizon") or "") == "1h" and side in ("UP", "DOWN"):
+        level = sim.get("projected_high" if side == "UP" else "projected_low") or {}
+        if level.get("price") is not None:
+            price = float(level["price"])
     sim["primary_target_price"] = round(price, 2) if price is not None else None
     sim["primary_target_side"] = side
     target = dict((sim.get("path_sequence") or {}).get("first_target") or {})
@@ -450,20 +454,25 @@ def _macro_events_in_window(m, now_ms: int, end_ms: int) -> list[dict]:
     out = []
     for event in getattr(calendar, "events", []) or []:
         t = event.get("time_ms")
-        if (t is not None and now_ms <= int(t) <= end_ms
+        if (t is not None and now_ms <= int(t) < end_ms
                 and str(event.get("impact", "")).lower() == "high"
                 and str(event.get("country", "")).upper() in ("USD", "")):
             out.append(event)
     return out
 
 
-def _plain_volatility_tier(annualized_vol: float | None, sigma: float | None = None) -> str:
+def _plain_volatility_tier(annualized_vol: float | None, sigma: float | None = None,
+                           horizon: str | None = None) -> str:
+    quiet_hour = horizon in ("1h", "4h")
+    very_high = 0.90 if quiet_hour else 0.80
+    high = 0.65 if quiet_hour else 0.55
+    moderate = 0.40 if quiet_hour else 0.30
     if annualized_vol is not None:
-        if annualized_vol >= 0.80:
+        if annualized_vol >= very_high:
             return "Very High"
-        if annualized_vol >= 0.55:
+        if annualized_vol >= high:
             return "High"
-        if annualized_vol >= 0.30:
+        if annualized_vol >= moderate:
             return "Moderate"
         return "Low"
     if sigma is not None:
@@ -764,9 +773,14 @@ def volatility_schedule(horizon: str, m, sim: dict, now_ms: int) -> dict:
             blended_ann = _blended_annual_vol(sim, horizon)
             if sigma <= 0 and blended_ann is not None:
                 scaled = blended_ann
-            label = _plain_volatility_tier(scaled)
-            start = int(step_times[index]) if index < len(step_times) else now_ms + index * spec.projected_candle_ms
-            end = start + spec.projected_candle_ms
+            label = _plain_volatility_tier(scaled, horizon=horizon)
+            if horizon == "1w":
+                week_open = int(sim.get("window_open_ms") or window_bounds("1w", now_ms)[0])
+                start = week_open + index * DAY_MS
+                end = start + DAY_MS
+            else:
+                start = int(step_times[index]) if index < len(step_times) else now_ms + index * spec.projected_candle_ms
+                end = start + spec.projected_candle_ms
             events = _macro_events_in_window(m, start, end)
             reason = "historical volatility and current forecast"
             if events:
@@ -1012,7 +1026,7 @@ def _weekly_velocity_blocks(sim: dict, now_ms: int) -> list[dict]:
         origin * math.sqrt(total_variance) * (expansion - 1.0) * structure_signal)
     half_width = max(origin * math.sqrt(total_variance), 0.01)
     midpoint = (origin + weekly_close) / 2.0
-    exact_level = midpoint + half_width * math.tanh(
+    velocity_budget_level = midpoint + half_width * math.tanh(
         (origin + displacement - midpoint) / half_width)
     blocks = []
     week_open, _ = window_bounds("1w", now_ms)
@@ -1037,9 +1051,9 @@ def _weekly_velocity_blocks(sim: dict, now_ms: int) -> list[dict]:
         })
         prior_close = target
     sim["weekly_variance_budget"] = total_variance
-    sim["weekly_displacement_budget"] = exact_level - origin
+    sim["weekly_displacement_budget"] = velocity_budget_level - origin
     sim["weekly_structure_signal"] = structure_signal
-    sim["exact_level"] = round(exact_level, 2)
+    sim["exact_level"] = round(weekly_close, 2)
     sim["exact_target_time_ms"] = week_open + WEEK_MS
     pkt_close = datetime.fromtimestamp(
         (week_open + WEEK_MS) / 1000 + 5 * 60 * 60, timezone.utc)
@@ -1064,12 +1078,18 @@ def _structural_zones(m, horizon: str, spot: float, range_width: float) -> dict:
     zones = {"timeframe": timeframe}
     if len(supports):
         level = float(supports.max())
-        zones["support"] = {"low": round(max(0.0, level - half_width), 2),
-                            "high": round(level + half_width, 2)}
+        support_high = min(level + half_width, spot * 0.999)
+        zones["support"] = {
+            "low": round(min(max(0.0, level - half_width), support_high), 2),
+            "high": round(support_high, 2),
+        }
     if len(resistances):
         level = float(resistances.min())
-        zones["resistance"] = {"low": round(max(0.0, level - half_width), 2),
-                               "high": round(level + half_width, 2)}
+        resistance_low = max(level - half_width, spot * 1.001)
+        zones["resistance"] = {
+            "low": round(resistance_low, 2),
+            "high": round(max(level + half_width, resistance_low), 2),
+        }
     return zones
 
 
@@ -1352,6 +1372,13 @@ def _horizon_decision_card(sim: dict, active_view: dict) -> dict:
     }
 
 
+def _scenario_a_trade_zone(sim: dict, direction: str) -> dict:
+    zones = sim.get("trade_zones") or {}
+    zone_key = "long_zone" if direction.upper() == "BULLISH" else \
+        "short_zone" if direction.upper() == "BEARISH" else None
+    return json_safe_copy(zones.get(zone_key) or {}) if zone_key else {}
+
+
 def active_scenario_view(sim: dict, status: str,
                          higher_tf_context: dict[str, dict] | None = None) -> dict:
     """Return display-only active levels without changing either locked scenario."""
@@ -1392,7 +1419,7 @@ def active_scenario_view(sim: dict, status: str,
             "invalidation": json_safe_copy(
                 scenario_a.get("invalidation") or sim.get("invalidation_a")
                 or sim.get("invalidation") or {}),
-            "trade_zone": {},
+            "trade_zone": _scenario_a_trade_zone(sim, direction),
             "path": json_safe_copy(sim.get("path_sequence") or {}),
             "expected_close": scenario_a_close.get("price") or stored_close.get("price"),
             "projected_candles": candles,
@@ -1511,6 +1538,16 @@ def apply_active_scenario(sim: dict, status: str,
     persisted_card = sim.get("decision_card")
     if preserve_persisted and isinstance(persisted_view, dict) and isinstance(persisted_card, dict):
         if str(persisted_view.get("status") or "").upper() == str(status or "").upper():
+            if not persisted_view.get("trade_zone"):
+                direction = str(
+                    persisted_view.get("direction")
+                    or (sim.get("scenario_a") or {}).get("direction")
+                    or sim.get("directional_regime") or "RANGE"
+                )
+                zone = _scenario_a_trade_zone(sim, direction)
+                if zone:
+                    persisted_view["trade_zone"] = zone
+                    persisted_card["trade_zone"] = json_safe_copy(zone)
             return sim
     if preserve_persisted:
         sim.pop("current_price", None)
@@ -1611,6 +1648,8 @@ def _sync_horizon_outputs(sim: dict) -> None:
     close_ms = int(close_candle.get("end_ms") or close_candle.get("timestamp_ms") or 0)
     sim["projected_close"] = {"price": close, "t_ms": close_ms}
     sim["exact_target_price"] = close
+    if str(sim.get("horizon") or "") == "1w":
+        sim["exact_level"] = close
     sim["expected_close"] = close
     sim["exact_target_time_ms"] = close_ms
     sim["exact_target_time_pkt"] = _pkt_time(
@@ -1618,8 +1657,20 @@ def _sync_horizon_outputs(sim: dict) -> None:
     origin = float(sim.get("origin") or close)
     sigmas = [float(value) for value in (sim.get("sigma_per_bar") or [])]
     horizon_sigma_dollars = abs(origin) * math.sqrt(sum(value * value for value in sigmas))
-    regime = _direction_from_drift(float(sim.get("net_drift") or 0.0))
+    net_drift = float(sim.get("net_drift") or 0.0)
+    regime = _direction_from_drift(net_drift)
+    if str(sim.get("horizon") or "") == "1M":
+        master_regime = str(sim.get("directional_regime") or "").lower()
+        if master_regime in ("bullish", "bearish"):
+            net_drift = (1.0 if master_regime == "bullish" else -1.0) * max(
+                abs(net_drift), DIRECTION_DEADBAND + 0.001)
+            sim["net_drift"] = round(net_drift, 3)
+            regime = master_regime
     sim["directional_regime"] = regime
+    attribution = sim.get("factor_attribution")
+    if isinstance(attribution, dict):
+        attribution["net_score"] = round(net_drift, 3)
+        attribution["regime"] = regime
     if regime == "bearish":
         sim["primary_target_side"] = "DOWN"
         sim["invalidation"] = {"above": round(origin + 1.5 * horizon_sigma_dollars, 2)}
@@ -2729,7 +2780,7 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
 
     forecast_vol_ann = math.sqrt(float(np.mean(np.square(sigmas)))) * math.sqrt(
         (365 * DAY_MS) / spec.projected_candle_ms)
-    vol_tier = _plain_volatility_tier(forecast_vol_ann)
+    vol_tier = _plain_volatility_tier(forecast_vol_ann, horizon=horizon)
     squeeze = _squeeze_tag(gamma, net_score,
                            float(np.mean(sigmas) / max(float(np.std(closes[-min(50, len(closes)):], ddof=1)), 1e-9)))
     schedule_probe = {"rv_ann": rv_ann, "iv_ann": iv_ann, "iv_weight": spec.iv_weight,

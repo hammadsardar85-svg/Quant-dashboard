@@ -70,6 +70,26 @@ def test_score_due_calls_uses_the_historical_close_at_the_window_end():
     assert call["hit"] == 1
 
 
+def test_monthly_desk_call_scores_on_calendar_month_close_not_four_weeks():
+    from core.anchors import horizon_ms_for
+
+    start = int(datetime(2025, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
+    month_close = int(datetime(2025, 2, 1, tzinfo=timezone.utc).timestamp() * 1000)
+    store = Store(":memory:")
+    store.add_call(start, "monthly", "BULLISH", 0.5, 100.0, 1.0,
+                   horizon_ms_for("monthly"))
+    timestamps = [start + day * DAY_MS for day in range(32)]
+    closes = [100.0] * 30 + [110.0, 999.0]
+    frame = pd.DataFrame({"timestamp": timestamps, "close": closes})
+
+    assert score_due_calls(
+        store, start + horizon_ms_for("monthly"), 999.0,
+        frames={"1d": frame}) == 0
+    assert score_due_calls(
+        store, month_close, 999.0, frames={"1d": frame}) == 1
+    assert math.isclose(store.calls(limit=1)[0]["realised_pct"], 10.0)
+
+
 def test_a_call_made_over_a_retired_horizon_is_not_blended_into_the_hit_rate():
     """A direction call is a claim about a specific window. When a category's horizon changes - the Live
     desk went from one hour to four so its chart would match its own war room - averaging the old calls

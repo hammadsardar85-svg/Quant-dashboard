@@ -970,9 +970,10 @@ def _historical_calibration(store, horizon: str) -> dict[str, Any]:
         if len(ratios) == 10:
             break
     sigma_multiplier = 1.0
-    for ratio in reversed(ratios):
+    for sample_count, ratio in enumerate(reversed(ratios), start=1):
         sigma_multiplier = 0.90 * sigma_multiplier + 0.10 * ratio
-        sigma_multiplier = clamp_calibration(sigma_multiplier, SIGMA_MIN, SIGMA_MAX)
+        sigma_multiplier = clamp_calibration(
+            sigma_multiplier, _sigma_sample_floor(sample_count), SIGMA_MAX)
     drift_bias_adjustment = 0.0
     if len(drift_errors) >= 3:
         signs = [1 if error > 0 else -1 for error in drift_errors if error != 0]
@@ -988,6 +989,11 @@ def _historical_calibration(store, horizon: str) -> dict[str, Any]:
         "drift_bias_adjustment": round(drift_bias_adjustment, 4),
         "samples": len(ratios),
     }
+
+
+def _sigma_sample_floor(samples: int) -> float:
+    confidence = min(max(int(samples), 0), 10) / 10.0
+    return 1.0 - (1.0 - SIGMA_MIN) * confidence
 
 
 def recompute_qf_calibration_state(store, now_ms: int | None = None) -> dict[str, dict]:
@@ -1054,7 +1060,8 @@ def get_calibrated_sigma_multiplier(store, horizon: str) -> dict[str, Any]:
              if hasattr(store, "qf_calibration_state") else None)
     if state:
         sigma_multiplier = clamp_calibration(
-            state.get("sigma_multiplier", 1.0), SIGMA_MIN, SIGMA_MAX)
+            state.get("sigma_multiplier", 1.0),
+            _sigma_sample_floor(history["samples"]), SIGMA_MAX)
         drift_bias_adjustment = clamp_calibration(
             state.get("drift_bias_adjustment", 0.0), DRIFT_MIN, DRIFT_MAX)
     try:
@@ -1535,15 +1542,21 @@ def recalibrate_horizon_anchors_once(store, m, now_ms: int,
         if plan_id is None:
             raise RuntimeError(f"Could not persist the recalibrated {horizon} plan.")
         store.supersede_qf_horizon_plan_versions(horizon, window_open, version)
-        active = store.qf_horizon_plan(horizon, window_open)
-        if (active is None or int(active.get("id") or 0) != int(plan_id)
-                or not int(active.get("window_open_ms") or 0) <= int(now_ms)
-                < int(active.get("window_close_ms") or 0)):
-            raise RuntimeError(f"The recalibrated {horizon} plan was not confirmed as active.")
-        updated[horizon] = active
+        updated[horizon] = {"id": plan_id, "version": version}
 
     if hasattr(store, "sync"):
         store.sync()
+    for horizon, expected in updated.items():
+        window_open, _ = qf_horizons.window_bounds(horizon, now_ms)
+        active = store.qf_horizon_plan(horizon, window_open)
+        if (active is None or int(active.get("id") or 0) != int(expected["id"])
+                or int(active.get("version") or -1) != int(expected["version"])
+                or str(active.get("status") or "").upper() != "SCENARIO A ACTIVE"
+                or not int(active.get("window_open_ms") or 0) <= int(now_ms)
+                < int(active.get("window_close_ms") or 0)):
+            raise RuntimeError(
+                f"The recalibrated {horizon} plan was not confirmed in the shared store after sync.")
+        updated[horizon] = active
     return {"updated": updated}
 
 

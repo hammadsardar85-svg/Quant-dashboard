@@ -6,7 +6,7 @@ Trap Intelligence is Hammad's BTC dashboard, read from the Gate.io BTC_USDT perp
 
 ## 2. The tools
 
-**todays_plan** returns today's active plan as the schema-v7 JSON. `audit_and_alert_status`: plan id (its version), tier status, self-audit note, the bot's message. `monday_master_plan_sticky`: the week's bias, gamma walls, baseline summary. `layman_summary_and_timeline_tree`: master regime, confidence with hit rate, timeline nodes, trade directive box. `tradingview_chart_payload`: projected hourly candles (the median path drawn as candles, not simulated candles) and overlays. `collapsible_raw_math_drawer`: GARCH, calibration, gravity, lean parts, coordinates, re-forecast count, backtest stats. `store`: the row it was served from and the day's other plans. Pass `day_utc` (YYYY-MM-DD) for a past day; `available: false` means that day has no plan.
+**todays_plan** returns today's active plan as the schema-v7 JSON. `audit_and_alert_status`: plan id (its version), tier status, self-audit note, the bot's message. `monday_master_plan_sticky`: the week's bias, gamma walls, baseline summary. `layman_summary_and_timeline_tree`: master regime, confidence with hit rate, timeline nodes, trade directive box. `tradingview_chart_payload`: projected hourly candles (the median path drawn as candles, not simulated candles) and overlays. `collapsible_raw_math_drawer`: GARCH, calibration, gravity, lean parts, coordinates, re-forecast count, backtest stats. `store`: the row it was served from and the day's other plans. Pass `day_utc` as an ISO date or timestamp for a past day; `available: false` means that day has no plan.
 
 **plan_status** returns each plan row of the day (status active or invalidated; version 0 = morning plan, 1 = Scenario B), the active plan's tier status (on track, caution, model held, invalidated, locked), its compact timeline line, the active window, its directive, and every alert sent today, oldest first. `active` is null when the day has no open plan.
 
@@ -36,7 +36,7 @@ Trap Intelligence is Hammad's BTC dashboard, read from the Gate.io BTC_USDT perp
 
 **recon_windows** returns a desk's last anchored windows: `bias`, `margin` (bull points minus bear points), `confidence`, `trap`, `price`, `reasoning` (the rubric: points by domain and by item for each side, trap_probabilities, the handshake with the other desks, notes, degraded flag), `side_notes` added during the window, and `score` once the window closed (realised move, direction_hit, trap_hit, Brier scores).
 
-**market_snapshot** is the single-call current-state read: `horizon_plans` maps 1h, 4h, 1d, 1w and 1M to the plan covering now (or the newest written), and the other fields contain `plan_status`, the latest `order_book`, active `traps` and the ten newest `recent_alerts`. Missing stored data is returned as `{"available": false, "reason": "no_stored_row"}`. This tool and the other store readers use the read-only store and a shared 15-second cache.
+**market_snapshot** is the single-call current-state read: `horizon_plans` maps 1h, 4h, 1d, 1w and 1M to the plan covering now (or the newest written), and the other fields contain `plan_status`, the latest `order_book`, active `traps` and the ten newest `recent_alerts`. Missing stored data is returned as `{"available": false, "reason": "no_stored_row"}`. It reads the shared store directly; mutable plan, alert, trap and desk data bypass the short cache so worker writes are visible on the next tool call. MCP remains read-only.
 
 ## 3. How to read the day plan
 

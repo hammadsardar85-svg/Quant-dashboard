@@ -72,6 +72,21 @@ def test_gamma_walls_are_separated_by_spot_side_even_when_spot_strikes_tie():
     assert p.call_wall != p.put_wall
 
 
+def test_monthly_walls_bracket_max_gamma_and_spot():
+    chain = [
+        _opt(90_000, "P", 200), _opt(95_000, "P", 500),
+        _opt(100_000, "C", 1_000), _opt(100_000, "P", 10),
+        _opt(105_000, "C", 700), _opt(110_000, "C", 200),
+    ]
+
+    p = gx.profile(chain, 100_000.0, NOW, horizon_days=100)
+
+    assert p.max_gamma == 100_000.0
+    assert p.put_wall < p.max_gamma
+    assert p.put_wall < 100_000.0 < p.call_wall
+    assert p.call_wall > p.max_gamma
+
+
 def test_a_put_heavy_book_is_negative_gamma():
     p = gx.profile([_opt(100000, "P", 900), _opt(105000, "C", 100)], 100_000.0, NOW)
     assert p.regime == "negative" and p.net_gex_usd < 0

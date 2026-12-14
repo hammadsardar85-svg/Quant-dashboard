@@ -301,6 +301,74 @@ def test_structural_zones_require_levels_strictly_on_each_side_of_spot():
     assert zones["support"] != zones["resistance"]
 
 
+def test_daily_and_weekly_structural_zones_use_distinct_horizon_ranges():
+    market = _market()
+    market.spot.frames["1d"] = pd.DataFrame({
+        "high": [101.5] * 30, "low": [98.5] * 30,
+    })
+    market.spot.frames["1w"] = pd.DataFrame({
+        "high": [110.0] * 12, "low": [90.0] * 12,
+    })
+
+    daily = qf_horizons._structural_zones(market, "1d", 100.0, 20.0)
+    weekly = qf_horizons._structural_zones(market, "1w", 100.0, 20.0)
+
+    assert daily["timeframe"] == "1d" and weekly["timeframe"] == "1w"
+    assert daily["support"]["high"] < 100.0 < daily["resistance"]["low"]
+    assert weekly["support"]["high"] < 100.0 < weekly["resistance"]["low"]
+    assert daily["support"] != weekly["support"]
+    assert daily["resistance"] != weekly["resistance"]
+
+
+def test_primary_targets_keep_directional_price_and_time_paired():
+    sim = {
+        "horizon": "1h",
+        "net_drift": -0.5,
+        "active_sigma_band": 1,
+        "band68_low": [90.0],
+        "band68_high": [110.0],
+        "projected_high": {"price": 112.0, "t_ms": 200},
+        "projected_low": {"price": 88.0, "t_ms": 100},
+        "projected_close": {"price": 99.0, "t_ms": 300},
+        "path_sequence": {"first_target": {}},
+    }
+
+    qf_horizons._sync_primary_target(sim)
+
+    assert sim["primary_target_side"] == "DOWN"
+    assert sim["primary_target_price"] == 88.0
+    assert sim["primary_target"]["price"] == 88.0
+    assert sim["primary_target"]["t_ms"] == 100
+
+
+def test_monthly_master_sign_and_factor_attribution_are_synchronized():
+    sim = {
+        "horizon": "1M",
+        "origin": 100.0,
+        "net_drift": 0.004,
+        "directional_regime": "bearish",
+        "factor_attribution": {"net_score": 0.004, "regime": "bullish"},
+        "sigma_per_bar": [0.01],
+        "projected_candles": [
+            {"open": 100.0, "high": 105.0, "low": 95.0, "close": 98.0,
+             "end_ms": 100, "high_time_ms": 80, "low_time_ms": 90},
+        ],
+        "active_sigma_band": 1,
+        "band68_low": [90.0],
+        "band68_high": [110.0],
+        "path_sequence": {"first_target": {}},
+    }
+
+    qf_horizons._sync_horizon_outputs(sim)
+
+    assert sim["directional_regime"] == "bearish"
+    assert sim["net_drift"] < 0
+    assert sim["factor_attribution"]["regime"] == "bearish"
+    assert sim["factor_attribution"]["net_score"] == sim["net_drift"]
+    assert sim["primary_target_side"] == "DOWN"
+    assert sim["primary_target_price"] == 90.0
+
+
 def test_short_hourly_history_backfilled_from_15m_builds_daily_intraday_and_hourly_plans():
     market = _market()
     market.spot.frames["15m"] = market.spot.frames["15m"].tail(500).reset_index(drop=True)
@@ -419,7 +487,8 @@ def test_monday_weekly_velocity_blocks_allocate_and_feed_active_daily_block():
     weekly = bundle["1w"]
     blocks = weekly["daily_velocity_blocks"]
 
-    assert weekly["exact_level"] != weekly["exact_target_price"]
+    assert weekly["exact_level"] == weekly["exact_target_price"]
+    assert weekly["exact_level"] == weekly["projected_close"]["price"]
     assert weekly["exact_target_price"] == weekly["projected_candles"][-1]["close"]
     assert [block["day"] for block in blocks] == [
         "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -604,9 +673,8 @@ def test_factor_attribution_and_target_are_derived_from_one_signed_net_drift(mon
     assert sim["directional_regime"] == "bullish"
     assert sim["scenario_a"]["direction"] == "BULLISH"
     assert sim["primary_target_side"] == "UP"
-    level = qf_horizons._active_sigma_level(sim["active_sigma_band"])
-    target_band = {1: sim["band68_high"], 2: sim["band95_high"], 3: sim["band997_high"]}[level]
-    assert sim["primary_target_price"] == target_band[-1]
+    assert sim["primary_target_price"] == sim["projected_high"]["price"]
+    assert sim["primary_target"]["t_ms"] == sim["projected_high"]["t_ms"]
     assert attribution["net_score"] == sim["net_drift"]
     assert attribution["regime"] == "bullish"
     assert attribution["adjustments"]["strong_consensus_override"] is False
@@ -1180,7 +1248,7 @@ def test_anchor_recalibration_is_disabled_for_locked_windows(monkeypatch):
     store.close()
 
 
-def test_forced_recalibration_persists_new_active_versions_for_short_horizons():
+def test_forced_recalibration_syncs_new_active_versions_to_shared_store(monkeypatch):
     from core import qf_selfaudit
     from core.store import Store
 
@@ -1192,12 +1260,30 @@ def test_forced_recalibration_persists_new_active_versions_for_short_horizons():
         start, end = qf_horizons.window_bounds(horizon, now)
         store.put_qf_horizon_plan(
             horizon, start, end, now, 0, initial[horizon], status="SCENARIO A ACTIVE")
+    sync_calls = []
+    post_sync_reads = []
+    sync_state = {"complete": False}
+    original_plan_read = store.qf_horizon_plan
+
+    def sync():
+        sync_calls.append("sync")
+        sync_state["complete"] = True
+
+    def read_plan(horizon, window_open_ms):
+        if sync_state["complete"] and horizon in ("1d", "4h", "1h"):
+            post_sync_reads.append(horizon)
+        return original_plan_read(horizon, window_open_ms)
+
+    monkeypatch.setattr(store, "sync", sync)
+    monkeypatch.setattr(store, "qf_horizon_plan", read_plan)
 
     result = qf_selfaudit.recalibrate_horizon_anchors_once(
         store, market, now, force=True)
 
     assert qf_horizons.load_daily_plan_window(store, now)[2] is None
     assert set(result["updated"]) == {"1h", "4h", "1d"}
+    assert sync_calls == ["sync"]
+    assert post_sync_reads[:3] == ["1d", "4h", "1h"]
     for horizon in ("1h", "4h", "1d"):
         start, end = qf_horizons.window_bounds(horizon, now)
         row = store.qf_horizon_plan(horizon, start)
@@ -1206,6 +1292,7 @@ def test_forced_recalibration_persists_new_active_versions_for_short_horizons():
         assert row["window_open_ms"] == start and row["window_close_ms"] == end
         assert row["status"] == "SCENARIO A ACTIVE"
         assert versions[1]["status"] == "SUPERSEDED"
+        assert result["updated"][horizon]["version"] == 1
         assert row["payload"]["decision_card"]["target_price"] == pytest.approx(
             row["payload"]["active_scenario_view"]["target"]["price"])
     store.close()
@@ -1675,6 +1762,38 @@ def test_scenario_b_summary_switches_to_locked_reversal_levels():
     assert "Invalidation B: above $105" in overview
     assert "Active Scenario B reversal zone" in overview
     assert "Projected high" not in overview
+
+
+@pytest.mark.parametrize(
+    ("direction", "zone_key"),
+    [("BULLISH", "long_zone"), ("BEARISH", "short_zone")],
+)
+def test_scenario_a_trade_zone_reaches_the_view_and_decision_card(direction, zone_key):
+    zone = {"low": 98.0, "high": 102.0, "directive": "test entry zone"}
+    sim = {
+        "horizon": "4h", "origin": 100.0,
+        "directional_regime": direction.lower(),
+        "scenario_a": {"direction": direction, "exact_target_price": 110.0},
+        "projected_high": {"price": 115.0, "t_ms": 300},
+        "projected_low": {"price": 90.0, "t_ms": 200},
+        "projected_close": {"price": 110.0, "t_ms": 400},
+        "exact_target_price": 110.0, "exact_target_time_ms": 400,
+        "invalidation": {"below": 90.0},
+        "trade_zones": {zone_key: zone},
+    }
+
+    view = qf_horizons.active_scenario_view(sim, "SCENARIO A ACTIVE")
+    card = qf_horizons._horizon_decision_card(sim, view)
+    assert view["trade_zone"] == zone
+    assert card["trade_zone"] == zone
+
+    sim["active_scenario_view"] = {
+        "status": "SCENARIO A ACTIVE", "direction": direction, "trade_zone": {},
+    }
+    sim["decision_card"] = {"trade_zone": {}}
+    qf_horizons.apply_active_scenario(sim, "SCENARIO A ACTIVE", preserve_persisted=True)
+    assert sim["active_scenario_view"]["trade_zone"] == zone
+    assert sim["decision_card"]["trade_zone"] == zone
 
 
 @pytest.mark.parametrize(
@@ -2437,6 +2556,63 @@ def test_secondary_chart_payload_has_history_and_three_sigma_cones():
     assert "median.attachPrimitive(new Cone" in chart_html
 
 
+def test_chart_shows_scenario_a_and_standby_b_levels_with_spaced_axis_badges():
+    from ui.charts import build_qf_horizon_chart_html
+
+    opened = 1_700_100_000_000
+    candles = [{
+        "timestamp_ms": opened + HOUR, "end_ms": opened + HOUR,
+        "open": 100.0, "high": 106.0, "low": 94.0, "close": 98.0,
+        "high_time_ms": opened + HOUR // 2, "low_time_ms": opened + HOUR // 3,
+        "bullish": False, "time_pkt": "05:00 PKT",
+    }, {
+        "timestamp_ms": opened + 2 * HOUR, "end_ms": opened + 2 * HOUR,
+        "open": 98.0, "high": 104.0, "low": 92.0, "close": 95.0,
+        "high_time_ms": opened + 3 * HOUR // 2,
+        "low_time_ms": opened + 4 * HOUR // 3,
+        "bullish": False, "time_pkt": "06:00 PKT",
+    }]
+    sim = {
+        "available": True, "horizon": "4h", "origin": 100.0, "current_spot": 101.0,
+        "created_ms": opened, "projected_candles": candles,
+        "projected_high": {"price": 106.0, "t_ms": opened + HOUR // 2},
+        "projected_low": {"price": 92.0, "t_ms": opened + 4 * HOUR // 3},
+        "projected_close": {"price": 95.0, "t_ms": opened + 2 * HOUR},
+        "trajectory": [98.0, 95.0],
+        "timestamps": [opened + HOUR, opened + 2 * HOUR],
+        "band68_high": [104.0, 103.0], "band68_low": [96.0, 94.0],
+        "band95_high": [108.0, 107.0], "band95_low": [92.0, 90.0],
+        "band997_high": [110.0, 109.0], "band997_low": [90.0, 88.0],
+        "range_68": [94.0, 104.0], "range_95": [90.0, 108.0],
+        "sigma3_up": 110.0, "sigma3_dn": 88.0,
+        "directional_regime": "bearish", "market_structure": "TRENDING (BEARISH)",
+        "scenario_a": {"direction": "BEARISH", "exact_target_price": 95.0,
+                       "exact_target_time_ms": opened + 2 * HOUR},
+        "scenario_b_plan": {"direction": "BULLISH",
+                            "target": {"price": 120.0, "t_ms": opened + 3 * HOUR}},
+        "scenario_b_target": {"price": 120.0, "t_ms": opened + 3 * HOUR},
+        "invalidation": {"above": 110.0},
+        "trade_zones": {"short_zone": {"low": 103.0, "high": 107.0}},
+        "level_odds": [{"label": "Call Wall", "price": 115.0, "side": "above"},
+                       {"label": "Put Wall", "price": 85.0, "side": "below"}],
+    }
+    qf_horizons.apply_active_scenario(sim, "SCENARIO A ACTIVE")
+    payload = qf_horizon_chart_payload(sim, None, now_ms=opened)
+    html = build_qf_horizon_chart_html(sim, None, now_ms=opened)
+    lines = {line["kind"]: line for line in payload["lines"]}
+    badges = {(badge["title"], badge["price"]) for badge in payload["axisBadges"]}
+
+    assert lines["exactTarget"]["price"] == 95.0
+    assert lines["scenarioBTarget"]["price"] == 120.0
+    assert lines["scenarioBTarget"]["style"] == "dashed"
+    assert lines["spot"]["price"] == 101.0
+    assert ("1σ High", 103.0) in badges and ("2σ Low", 90.0) in badges
+    assert ("Call Wall", 115.0) in badges and ("Put Wall", 85.0) in badges
+    assert any(box["kind"] == "resistance" and box["p1"] == 103.0
+               for box in payload["boxes"])
+    assert "layoutPriceBadges" in html and "axisLabelVisible: false" in html
+
+
 def test_primary_chart_includes_faded_previous_window_candles_and_verdict():
     from ui.charts import build_qf_projected_candles_chart_html
 
@@ -2996,15 +3172,23 @@ def test_three_sigma_cascade_and_plain_schedules():
 
     baseline_market = _market()
     baseline = qf_horizons.build_horizon("1w", baseline_market, 1_700_100_000_000)
-    event_time = baseline["timestamps"][0] + HOUR
+    event_time = baseline["window_open_ms"] + DAY + 13 * HOUR + 30 * 60_000
     baseline_market.calendar = CalendarSnapshot(
         available=True, source="fixture",
         events=[{"title": "CPI", "country": "USD", "impact": "High", "time_ms": event_time}])
     with_event = qf_horizons.build_horizon("1w", baseline_market, 1_700_100_000_000)
-    row = with_event["volatility_schedule"]["schedule"][0]
+    monday, tuesday = with_event["volatility_schedule"]["schedule"][:2]
     tiers = ("Low", "Moderate", "High", "Very High")
-    assert tiers.index(row["label"]) >= tiers.index(baseline["volatility_schedule"]["schedule"][0]["label"])
-    assert row["reason"] == "high-impact macro event in this window"
+    assert monday["reason"] != "high-impact macro event in this window"
+    assert tuesday["reason"] == "high-impact macro event in this window"
+    assert tiers.index(tuesday["label"]) >= tiers.index(
+        baseline["volatility_schedule"]["schedule"][1]["label"])
+
+
+def test_quiet_hour_volatility_tiers_do_not_promote_low_realized_windows():
+    assert qf_horizons._plain_volatility_tier(0.35) == "Moderate"
+    assert qf_horizons._plain_volatility_tier(0.35, horizon="1h") == "Low"
+    assert qf_horizons._plain_volatility_tier(0.35, horizon="4h") == "Low"
 
 
 def test_scheduled_horizon_alerts_are_plain_and_deduplicated():
@@ -3356,6 +3540,64 @@ def test_tail_velocity_capture_returns_null_when_projected_excursion_is_zero():
     assert audit["tail_velocity_capture"]["updated"] is False
 
 
+def test_tail_velocity_capture_ignores_negligible_projected_excursion():
+    from core.qf_audit_team import rectify
+
+    audit = rectify(
+        None, "1h",
+        {
+            "origin": 100_000.0,
+            "velocity_side": "UP",
+            "sigma1_up": 100_000.001,
+            "sigma3_up": 100_000.001,
+            "projected_high": {"price": 100_001.0},
+            "projected_low": {"price": 99_999.0},
+        },
+        {"actual_high": 100_500.0, "actual_low": 99_900.0,
+         "actual_direction": "BULLISH"},
+        "CLOSED", 1,
+    )
+
+    capture = audit["tail_velocity_capture"]
+    assert 0 < capture["projected_tail_excursion"] < 10
+    assert capture["capture_ratio"] is None
+    assert capture["updated"] is False
+
+
+def test_velocity_elasticity_carries_into_the_next_scored_window(monkeypatch):
+    from core import qf_audit_team
+    from core.qf_audit_team import rectify
+    from core.store import Store
+
+    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", False)
+    store = Store(":memory:")
+    payload = {
+        "origin": 100.0,
+        "velocity_side": "UP",
+        "sigma1_up": 110.0,
+        "sigma3_up": 120.0,
+        "projected_high": {"price": 120.0},
+        "projected_low": {"price": 90.0},
+    }
+    first = rectify(
+        store, "1h", payload,
+        {"actual_high": 105.0, "actual_low": 95.0,
+         "actual_direction": "BULLISH"},
+        "CLOSED", 1,
+    )
+    saved = store.qf_calibration_state("1h")
+    assert saved["velocity_elasticity"] == pytest.approx(
+        first["velocity_elasticity"], abs=0.00005)
+    assert saved["velocity_elasticity"] < 1.0
+
+    second = rectify(store, "1h", payload, {}, "CLOSED", 2)
+    assert second["velocity_elasticity"] == pytest.approx(
+        first["velocity_elasticity"], abs=0.00005)
+    assert store.qf_calibration_state("1h")["velocity_elasticity"] == pytest.approx(
+        saved["velocity_elasticity"])
+    store.close()
+
+
 def test_volatility_root_cause_uses_continuous_log_range_severity():
     from core.qf_audit_team import rectify
 
@@ -3588,7 +3830,11 @@ def test_closed_horizon_proposes_rectification_without_persisting_when_disabled(
     result = qf_selfaudit.persist_and_grade(store, market, closed)
 
     assert result["graded"] == [plan_id]
-    assert store.qf_calibration_state("4h") == initial_state
+    state = store.qf_calibration_state("4h")
+    assert state["factor_multipliers"] == initial_state["factor_multipliers"]
+    assert state["sigma_multiplier"] == initial_state["sigma_multiplier"]
+    assert state["drift_bias_adjustment"] == initial_state["drift_bias_adjustment"]
+    assert state["velocity_elasticity"] != initial_state["velocity_elasticity"]
     graded = store.qf_horizon_plan("4h", opened)
     outcome = graded["outcome"]
     assert outcome["root_cause"]
@@ -3624,7 +3870,7 @@ def test_calibrated_sigma_multiplier_adapts_and_stays_bounded():
     add_rows("1w", [2.0, 1.8, 1.6])
 
     assert get_calibrated_sigma_multiplier(store, "4h")["sigma_multiplier"] == 1.0561
-    assert get_calibrated_sigma_multiplier(store, "1d")["sigma_multiplier"] == 0.915
+    assert get_calibrated_sigma_multiplier(store, "1d")["sigma_multiplier"] == 0.93
     assert get_calibrated_sigma_multiplier(store, "1w")["sigma_multiplier"] == 1.15
     store.close()
 
@@ -3781,6 +4027,23 @@ def test_one_closed_window_adapts_sigma_and_directional_drift():
     assert calibration["sigma_multiplier"] == 1.02
     assert calibration["drift_bias_adjustment"] == 0.0
     assert calibration["samples"] == 1
+    store.close()
+
+
+def test_sigma_calibration_floor_is_damped_until_more_windows_are_scored():
+    from core.qf_selfaudit import get_calibrated_sigma_multiplier
+    from core.store import Store
+
+    store = Store(":memory:")
+    store.put_qf_selfaudit(
+        "horizon", "4h", 1, 0, 1,
+        {"actual_high": 100.5, "actual_low": 99.5,
+         "projected_high": 150.0, "projected_low": 50.0,
+         "verdict": "MISSED"}, "graded")
+
+    calibration = get_calibrated_sigma_multiplier(store, "4h")
+
+    assert calibration["sigma_multiplier"] == 0.965
     store.close()
 
 

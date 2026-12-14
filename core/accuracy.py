@@ -71,9 +71,18 @@ def call_hit(direction: str, move_pct: float, sigma_pct: float | None) -> bool:
     return abs(move_pct) <= NEUTRAL_BAND * s
 
 
+def _call_window_end(call: dict) -> int:
+    start = int(call["ts_ms"])
+    if call.get("category") == "monthly":
+        from core.agents.recon_profiles import PROFILES
+
+        return PROFILES["monthly"].window_close(start)
+    return start + int(call["horizon_ms"])
+
+
 def _historical_call_close(call: dict, frames: dict) -> float | None:
     start = int(call["ts_ms"])
-    end = start + int(call["horizon_ms"])
+    end = _call_window_end(call)
     best: tuple[int, int, float] | None = None
     for timeframe, frame in (frames or {}).items():
         minutes = TF_MINUTES.get(timeframe)
@@ -95,6 +104,8 @@ def _historical_call_close(call: dict, frames: dict) -> float | None:
 def score_due_calls(store, now_ms: int, price: float, frames: dict | None = None) -> int:
     n = 0
     for c in store.due_calls(now_ms):
+        if int(now_ms) < _call_window_end(c):
+            continue
         historical_close = _historical_call_close(c, frames) if frames is not None else None
         if frames is not None and historical_close is None:
             continue

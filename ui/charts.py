@@ -542,9 +542,33 @@ def qf_horizon_chart_payload(sim: dict, frame, dark: bool = True, signal: bool =
             "kind": "exactTarget",
             "color": p["accent"],
             "style": "solid",
-            "title": "Exact Target",
+            "title": "Target",
         })
     scenario_b_active = active_view.get("status", "").upper().startswith("SCENARIO B")
+    if not scenario_b_active:
+        scenario_b = sim.get("scenario_b_plan") or {}
+        scenario_b_target = sim.get("scenario_b_target") or scenario_b.get("target") or {}
+        if not isinstance(scenario_b_target, dict):
+            scenario_b_target = {"price": scenario_b_target}
+        if scenario_b_target.get("price") is not None:
+            lines.append({
+                "price": float(scenario_b_target["price"]),
+                "kind": "scenarioBTarget",
+                "color": p["muted"],
+                "style": "dashed",
+                "title": "Scenario B flip target",
+            })
+    spot = sim.get("current_spot")
+    if spot is None:
+        spot = sim.get("current_price", sim.get("live_origin"))
+    if spot is not None:
+        lines.append({
+            "price": float(spot),
+            "kind": "spot",
+            "color": p["text"],
+            "style": "dotted",
+            "title": "Spot",
+        })
     if not scenario_b_active and sim.get("sigma3_up") is not None:
         lines.append({"price": float(sim["sigma3_up"]), "kind": "cascade", "color": p["down"], "style": "dotted"})
     if not scenario_b_active and sim.get("sigma3_dn") is not None:
@@ -580,8 +604,7 @@ def qf_horizon_chart_payload(sim: dict, frame, dark: bool = True, signal: bool =
     zone_key = "range" if structure.startswith("CHOPPY") else \
         "support" if structure.endswith("BULLISH)") else "resistance"
     structural_zones = sim.get("structural_zones") or {}
-    zone = (active_view.get("trade_zone") if active_view.get("status", "").upper().startswith(
-        "SCENARIO B") else None)
+    zone = active_view.get("trade_zone")
     zone = zone or ((sim.get("range_68") or []) if zone_key == "range" else
             structural_zones.get(zone_key) or
             trade_zones.get("long_zone" if zone_key == "support" else "short_zone") or {})
@@ -616,6 +639,23 @@ def qf_horizon_chart_payload(sim: dict, frame, dark: bool = True, signal: bool =
         if level.get("label") in ("Call Wall", "Put Wall", "Zero Gamma Flip")
         and level.get("price") is not None
     ][:3]
+    badge_kinds = {
+        "high": "Projected High", "low": "Projected Low",
+        "projectedClose": "Projected Close", "invalidation": "Invalidation",
+        "exactTarget": "Target", "scenarioBTarget": "Scenario B",
+        "spot": "Spot", "range": "Range", "primaryLiqMagnet": "Liq Magnet",
+    }
+    axis_badges = [
+        {"price": line["price"], "title": badge_kinds[line["kind"]], "color": line["color"]}
+        for line in lines if line["kind"] in badge_kinds
+    ]
+    for band, title, color in (
+        (band68_h, "1σ High", p["up"]), (band68_l, "1σ Low", p["up"]),
+        (band95_h, "2σ High", p["muted"]), (band95_l, "2σ Low", p["muted"]),
+    ):
+        if band:
+            axis_badges.append({"price": float(band[-1]["value"]), "title": title, "color": color})
+    axis_badges.extend(dealer_levels)
     return {"theme": {k: p[k] for k in ("panel", "border", "grid", "text", "muted", "accent", "up", "down", "now")},
             "horizon": horizon,
             "candles": candles, "whitespace": [{"time": t} for t in future],
@@ -632,6 +672,7 @@ def qf_horizon_chart_payload(sim: dict, frame, dark: bool = True, signal: bool =
                 "closePrice": (previous_verdict.get("outcome") or {}).get("close"),
             } if previous_candles else None,
             "dealerLevels": dealer_levels,
+            "axisBadges": axis_badges,
             "boxes": boxes, "lines": lines,
             "projectedOnly": False,
             "now": cutoff_ms // 1000 if cutoff_ms else projection_start,

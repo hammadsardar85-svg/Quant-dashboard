@@ -478,9 +478,18 @@ def test_quant_reader_uses_only_readonly_plan_and_audit_interfaces(monkeypatch):
         def __init__(self):
             self.reads = []
 
-        def qf_horizon_plan(self, horizon, window_open_ms):
-            self.reads.append((horizon, window_open_ms))
-            raise AssertionError("Papu must not replay a stored horizon plan")
+        def qf_horizon_snapshot(self, now_ms, horizons):
+            self.reads.append((now_ms, horizons))
+            return {
+                horizon: {
+                    "window_open_ms": now_ms - 1_000,
+                    "window_close_ms": now_ms + 86_400_000,
+                    "version": 1,
+                    "status": "SCENARIO B ACTIVE",
+                    "payload": {**sim, "horizon": horizon},
+                }
+                for horizon in horizons
+            }
 
         def book_report(self, now_ms=None, spot=None):
             return {"available": True, "depth": {"imbalance_025": -0.2}, "sweeps": []}
@@ -504,11 +513,6 @@ def test_quant_reader_uses_only_readonly_plan_and_audit_interfaces(monkeypatch):
         "factor_attribution": {"net_score": 0.2}, "origin": 100.0,
     }
 
-    def build_bundle(market, now, existing_horizons=None, store=None):
-        assert market is not None and now == t_ms
-        assert existing_horizons is None and store is not None
-        return {horizon: {**sim, "horizon": horizon} for horizon in HORIZONS}
-
     def fake_audit(store, horizon, frames):
         assert store is not None and horizon in HORIZONS and isinstance(frames, dict)
         return {"windows": 0, "logbook": []}
@@ -517,12 +521,16 @@ def test_quant_reader_uses_only_readonly_plan_and_audit_interfaces(monkeypatch):
         assert store is not None and horizon in HORIZONS and now == t_ms
         return None
 
-    monkeypatch.setattr(qf_horizons, "build_horizon_bundle", build_bundle)
+    def reject_live_build(*args, **kwargs):
+        raise AssertionError("Papu must not build unanchored live horizons")
+
+    monkeypatch.setattr(qf_horizons, "build_horizon_bundle", reject_live_build)
     monkeypatch.setattr(qf_selfaudit, "horizon_audit", fake_audit)
     monkeypatch.setattr(qf_selfaudit, "previous_window_verdict", fake_previous)
     store = ReadOnlyStore()
     result = read_quant_context(NS(spot=NS(last=100.0, frames={})), t_ms, qf_store=store)
-    assert store.reads == []
+    assert store.reads == [(t_ms, HORIZONS)]
+    assert all(forecast["covers_now"] for forecast in result["forecasts"].values())
     assert result["forecasts"]["4h"]["targets"]["pkt"]["scenario_a_first"] == "2023-11-15 03:13 PKT"
     assert result["forecasts"]["1M"]["factor_attribution"] == {"net_score": 0.2}
     assert result["forecasts"]["4h"]["live_spot"] == 100.0
@@ -530,6 +538,64 @@ def test_quant_reader_uses_only_readonly_plan_and_audit_interfaces(monkeypatch):
     assert result["forecasts"]["4h"]["exact_target_price"] == 98.0
     assert result["forecasts"]["4h"]["invalidation"] == {"above": 103.0}
     assert result["raw_order_book"]["depth"]["imbalance_025"] == -0.2
+
+
+def test_quant_reader_marks_missing_active_rows_unavailable(monkeypatch):
+    from core import qf_selfaudit
+    from papu.quant_reader import HORIZONS, read_quant_context
+
+    class ReadOnlyStore:
+        readonly = True
+        backend = "sqlite"
+
+        @staticmethod
+        def qf_horizon_snapshot(now_ms, horizons):
+            return {}
+
+        @staticmethod
+        def book_report(now_ms=None, spot=None):
+            return None
+
+    monkeypatch.setattr(
+        qf_selfaudit, "horizon_audit",
+        lambda *args: {"windows": 0, "logbook": []},
+    )
+    monkeypatch.setattr(qf_selfaudit, "previous_window_verdict", lambda *args: None)
+    result = read_quant_context(NS(spot=NS(last=100.0, frames={})), 1_700_000_000_000,
+                               qf_store=ReadOnlyStore())
+    assert set(result["forecasts"]) == set(HORIZONS)
+    assert all(not forecast["available"] and not forecast["covers_now"]
+               for forecast in result["forecasts"].values())
+
+
+def test_headless_runner_blocks_dispatch_without_active_shared_plans(
+        tmp_path, monkeypatch):
+    from scripts import papu_runner
+    from papu.quant_reader import HORIZONS
+
+    memory = PapuMemory(path=tmp_path / "blocked-runner.sqlite", secrets={})
+    market = NS(spot=NS(last=100.0, frames={}))
+    dispatched = []
+    monkeypatch.setattr(
+        papu_runner, "read_quant_context",
+        lambda *args, **kwargs: {
+            "forecasts": {
+                horizon: {"available": False, "covers_now": False}
+                for horizon in HORIZONS
+            }
+        },
+    )
+    monkeypatch.setattr(
+        papu_runner, "dispatch_papu_brief",
+        lambda *args, **kwargs: dispatched.append(True),
+    )
+    with pytest.raises(RuntimeError, match="Papu dispatch blocked"):
+        papu_runner.run_cycle(
+            now_ms=1_700_000_000_000, market=market, memory=memory,
+            qf_store=NS(readonly=True),
+        )
+    assert dispatched == []
+    memory.close()
 
 
 def test_live_market_context_anchors_spot_momentum_and_recent_volatility():
@@ -644,9 +710,8 @@ def test_headless_runner_completes_cycle_without_streamlit_or_gemini(
 
     monkeypatch.setattr(
         qf_horizons, "build_horizon_bundle",
-        lambda market, now, existing_horizons=None, store=None: {
-            horizon: {**sim, "horizon": horizon} for horizon in HORIZONS
-        },
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("Papu must consume stored horizon plans")),
     )
     monkeypatch.setattr(
         qf_selfaudit, "horizon_audit",
@@ -662,8 +727,17 @@ def test_headless_runner_completes_cycle_without_streamlit_or_gemini(
         backend = "test"
 
         @staticmethod
-        def qf_horizon_plan(horizon, window_open_ms):
-            return None
+        def qf_horizon_snapshot(now, horizons):
+            return {
+                horizon: {
+                    "window_open_ms": now,
+                    "window_close_ms": now + 86_400_000,
+                    "version": 1,
+                    "status": "SCENARIO A ACTIVE",
+                    "payload": {**sim, "horizon": horizon},
+                }
+                for horizon in horizons
+            }
 
     memory = PapuMemory(path=tmp_path / "runner.sqlite", secrets={})
     memory.add_call({

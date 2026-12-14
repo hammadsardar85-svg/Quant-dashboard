@@ -127,8 +127,16 @@ def profile(items: list[dict], spot: float | None, now_ms: int, horizon_days: fl
 
     net, calls, puts = _gex(rows, spot)
     near = lambda k: abs(k - spot) <= WALL_RANGE * spot  # noqa: E731
-    call_candidates = [k for k in calls if near(k) and k >= spot]
-    put_candidates = [k for k in puts if near(k) and k <= spot]
+    strikes = {k for k in list(calls) + list(puts) if near(k)}
+    max_gamma = max(strikes, key=lambda k: abs(calls.get(k, 0.0) - puts.get(k, 0.0)), default=None)
+    if horizon_days >= 90 and max_gamma is not None:
+        call_floor = max(spot, max_gamma)
+        put_ceiling = min(spot, max_gamma)
+        call_candidates = [k for k in calls if near(k) and k > call_floor]
+        put_candidates = [k for k in puts if near(k) and k < put_ceiling]
+    else:
+        call_candidates = [k for k in calls if near(k) and k >= spot]
+        put_candidates = [k for k in puts if near(k) and k <= spot]
     call_wall = max(call_candidates, key=lambda k: calls[k], default=None)
     put_wall = max(put_candidates, key=lambda k: puts[k], default=None)
     if call_wall is not None and call_wall == put_wall:
@@ -141,9 +149,6 @@ def profile(items: list[dict], spot: float | None, now_ms: int, horizon_days: fl
             call_wall = max(call_alternatives, key=lambda k: calls[k])
         else:
             put_wall = None
-    strikes = {k for k in list(calls) + list(puts) if near(k)}
-    max_gamma = max(strikes, key=lambda k: abs(calls.get(k, 0.0) - puts.get(k, 0.0)), default=None)
-
     # the profile across hypothetical prices, and the zero crossing nearest to spot
     grid = [spot * (GRID_LO + (GRID_HI - GRID_LO) * i / (GRID - 1)) for i in range(GRID)]
     curve = [(s, _gex(rows, s)[0]) for s in grid]

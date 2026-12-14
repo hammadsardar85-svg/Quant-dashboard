@@ -106,6 +106,7 @@ def test_every_tool_reads_the_seeded_store_and_writes_nothing(seeded):
         json.dumps(o)                                           # JSON-safe, nothing exotic inside
     assert ro.called <= set(mcp_tools.READS), ro.called - set(mcp_tools.READS)
     p = out["todays_plan"]
+    assert p["available"] is True
     assert set(p) >= {"audit_and_alert_status", "monday_master_plan_sticky", "layman_summary_and_timeline_tree",
                       "tradingview_chart_payload", "collapsible_raw_math_drawer", "store"}
     assert p["store"]["served_from"]["version"] == 0 and p["store"]["served_from"]["status"] == "active"
@@ -114,6 +115,7 @@ def test_every_tool_reads_the_seeded_store_and_writes_nothing(seeded):
     assert p["monday_master_plan_sticky"]["weekly_gex_walls"] == [70_000.0, 90_000.0]
     s = out["plan_status"]
     assert s["active"]["tier_status"] == "caution" and s["active"]["version"] == 0
+    assert p["store"]["served_from"]["id"] == s["plans"][0]["id"]
     assert [a["kind"] for a in s["alerts_today"]] == ["plan", "caution"] and s["plans"][0]["regime"] == plan["regime"]
     assert "Trade" in s["active"]["directive"] or "No trade" in s["active"]["directive"] or s["active"]["directive"]
     r = out["forecast_record"]
@@ -353,6 +355,27 @@ def test_mcp_read_cache_reuses_results_and_compact_payload_drops_verbose_lists(m
     assert calls == ["4h", "4h"]
 
 
+def test_todays_plan_read_through_bypasses_cache_for_each_store_instance():
+    import mcp_server
+
+    calls = []
+
+    def todays_plan(store):
+        calls.append(store)
+        return {"version": len(calls)}
+
+    store = object()
+    assert mcp_server._cached_read(store, todays_plan) == {"version": 1}
+    assert mcp_server._cached_read(store, todays_plan) == {"version": 2}
+    assert calls == [store, store]
+
+
+def test_parse_day_accepts_date_and_utc_timestamp_keys():
+    day = mcp_tools.parse_day("2026-12-14", NOW)
+    assert mcp_tools.parse_day("2026-12-14T00:00:00Z", NOW) == day
+    assert mcp_tools.parse_day("2026-12-14T23:59:59+00:00", NOW) == day
+
+
 def test_server_compact_defaults_and_explicit_full_payload(seeded, monkeypatch):
     import mcp_server
 
@@ -393,7 +416,7 @@ def test_server_compact_defaults_and_explicit_full_payload(seeded, monkeypatch):
     full_size = len(json.dumps(today_full, separators=(",", ":")))
     compact_size = len(json.dumps(today_compact, separators=(",", ":")))
     assert compact_size < full_size * 0.15
-    assert calls == {"today": 1, "horizons": 1}
+    assert calls == {"today": 2, "horizons": 2}, "mutable store reads must not reuse stale cached payloads"
 
 
 def test_missing_mcp_rows_return_cleanly_without_market_or_http_calls(tmp_path, monkeypatch):

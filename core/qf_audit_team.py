@@ -8,7 +8,7 @@ AUTO_RECTIFY_ENABLED = os.getenv("QF_AUTO_RECTIFY", "").strip().lower() == "true
 FACTOR_ALPHA = 0.05
 FACTOR_MIN, FACTOR_MAX = 0.50, 1.50
 FACTOR_REGULARIZATION_ALPHA = 0.02
-SIGMA_MIN, SIGMA_MAX = 0.85, 1.15
+SIGMA_MIN, SIGMA_MAX = 0.65, 1.15
 DRIFT_MIN, DRIFT_MAX = -0.15, 0.15
 DRIFT_ALPHA = 0.05
 DRIFT_REGULARIZATION_ALPHA = 0.02
@@ -220,9 +220,10 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
         0.0,
         velocity_sign * ((actual_high if upward else actual_low) - origin),
     )
+    negligible_excursion = max(abs(origin) * 1e-4, _projected_band_width(payload) * 1e-3, 1e-6)
     tail_capture_ratio = (
         realized_tail_excursion / projected_tail_excursion
-        if projected_tail_excursion > 0.0 else None)
+        if projected_tail_excursion >= negligible_excursion else None)
     has_tail_observation = (
         outcome.get("actual_high", outcome.get("high")) is not None
         and outcome.get("actual_low", outcome.get("low")) is not None
@@ -280,10 +281,16 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
             f"updated velocity elasticity {old_elasticity:.3f}x -> {new_elasticity:.3f}x")
     rectification_summary = (", ".join(changes) if changes
                              else "No parameter changes (within calibration bounds)")
-    if store is not None and AUTO_RECTIFY_ENABLED:
+    if store is not None:
         store.put_qf_calibration_state(
-            horizon, multipliers, new_sigma, new_drift, now_ms, rectification_summary,
-            velocity_elasticity=new_elasticity)
+            horizon,
+            multipliers if AUTO_RECTIFY_ENABLED else dict(previous.get("factor_multipliers") or {}),
+            new_sigma if AUTO_RECTIFY_ENABLED else old_sigma,
+            new_drift if AUTO_RECTIFY_ENABLED else old_drift,
+            now_ms,
+            rectification_summary if AUTO_RECTIFY_ENABLED else "Velocity elasticity carry-forward",
+            velocity_elasticity=new_elasticity,
+        )
     proposed_rectification = {
         "factor_multipliers": multipliers,
         "sigma_calibration_multiplier": round(new_sigma, 4),

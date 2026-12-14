@@ -192,13 +192,12 @@ rewrite the locked forecast payload. Any replacement anchor is recorded as a sep
 The daily decision card is saved and graded against the completed hourly candles; its bounded confluence
 weights are informed by prior graded calls. Counter-trend Scenario B levels are displayed with a cap
 from locked weekly/monthly structure or a dealer wall and do not alter the higher-timeframe plan.
-The daily plan prefers at least 550 hourly candles, but can fit from 101 closed hourly candles when a
-provider returns a shorter history. The spot chain tries fallback venues for deeper hourly history and
-fills missing hourly bars by aggregating actual 15-minute OHLCV candles. Refreshing data, running analysis,
-or choosing **Recalibrate Horizons** backfills missing current 1h, 4h and 1d horizon rows. The
-Quant Forecast screen refreshes its Turso replica before reading locked plans; **Reset Calibration to
-Neutral** restores every horizon's persisted factor weights, sigma, drift and velocity elasticity to
-neutral without deleting audit history.
+The Quant Forecast worker builds and locks active `1h`, `4h`, `1d`, `1w` and `1M` plans from the
+Gate.io BTC_USDT perpetual feed. The Streamlit forecast view refreshes and reads only the current
+Turso horizon rows; it does not calculate, recalibrate or fall back to the legacy daily-plan schema.
+The `1h` plan contains four projected 15-minute candles. Children inherit locked parent direction,
+gamma regime/scale and signed drift, with bounded invalidations. A double failure is audited and
+re-anchored within the remaining window subject to a per-horizon recalibration cap.
 
 ## SMC and liquidity protocols
 

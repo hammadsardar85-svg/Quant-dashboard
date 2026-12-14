@@ -134,6 +134,20 @@ def test_quant_forecast_page_never_mutates_plan_ledgers(app, monkeypatch):
     assert not qf_page.exception, [e.value for e in qf_page.exception]
 
 
+def test_quant_forecast_view_reads_only_current_turso_horizon_rows():
+    source = pathlib.Path(APP).read_text(encoding="utf-8")
+    qf_view = source.split("# ---------- Quant Forecast:", 1)[1].split(
+        "# ---------- phone footer", 1)[0]
+
+    assert '"1-Hour", "4-Hour", "1-Day (24h)", "1-Week", "1-Month"' in qf_view
+    assert '"1h": "15m"' in qf_view
+    assert "store.qf_horizon_plans" in qf_view
+    assert "int(_qf_row.get(\"window_open_ms\") or 0) <= now_ms" in qf_view
+    assert "load_daily_plan_window" not in qf_view
+    assert "qf.align_plan_to_horizon" not in qf_view
+    assert "cache_data" not in qf_view
+
+
 def test_only_the_open_screen_renders(app):
     markdown = " ".join(m.value for m in app.markdown)
     assert "4-hour anchored summary" in markdown and "Daily anchored summary" not in markdown
@@ -436,7 +450,7 @@ def test_quant_forecast_horizon_switch_keeps_the_top_level_screen(app):
         assert not at.exception, [e.value for e in at.exception]
         assert at.radio(key="screen").value == "qf"
         assert at.button_group(key="qf_horizon").value == horizon
-    assert any("No stored forecast is available" in item.value for item in at.info)
+    assert any("No active Turso horizon plan" in item.value for item in at.info)
 
 
 def test_quant_forecast_page_is_read_only(app, monkeypatch):
@@ -466,46 +480,12 @@ def test_quant_forecast_page_is_read_only(app, monkeypatch):
     assert not at.exception, [e.value for e in at.exception]
 
 
-def test_quant_forecast_recalibration_action_and_refresh_backfill_missing_horizons(app, monkeypatch):
-    from core import qf_horizons, qf_selfaudit
-
-    backfill_calls = []
-    forced_calls = []
-    reset_calls = []
-
-    def persist(store, market, now_ms, daily_plan=None):
-        backfill_calls.append((store, market, now_ms))
-        return {"persisted": ["plan"]}
-
-    def force_recalibrate(store, market, now_ms, daily_plan=None, *, force=False):
-        forced_calls.append((store, market, now_ms, force))
-        return {"updated": {"1h": {}, "4h": {}, "1d": {"version": 3}}}
-
-    def reset_calibration(store, now_ms):
-        reset_calls.append((store, now_ms))
-
-    monkeypatch.setattr(qf_selfaudit, "persist_and_grade", persist)
-    monkeypatch.setattr(qf_selfaudit, "recalibrate_horizon_anchors_once", force_recalibrate)
-    monkeypatch.setattr(qf_horizons, "reset_qf_calibration_state", reset_calibration)
+def test_quant_forecast_view_has_no_recalibration_or_reset_controls(app):
     at = visit(app, "qf")
-    assert "Reset Calibration to Neutral" in [button.label for button in at.button]
-    at = next(button for button in at.button
-              if button.label == "Recalibrate Horizons").click().run()
-    assert len(forced_calls) == 1 and forced_calls[0][3] is True
-    assert not backfill_calls
-    assert any("recalibrated active 1d" in item.value.lower() and "1d version 3" in item.value.lower()
-               for item in at.success)
     assert not at.exception, [e.value for e in at.exception]
-
-    at = next(button for button in at.button
-              if button.label == "Reset Calibration to Neutral").click().run()
-    assert len(reset_calls) == 1
-    assert not at.exception, [e.value for e in at.exception]
-
-    at = next(button for button in at.button
-              if button.label == "Refresh data").click().run()
-    assert len(backfill_calls) == 1
-    assert not at.exception, [e.value for e in at.exception]
+    labels = [button.label for button in at.button]
+    assert "Recalibrate Horizons" not in labels
+    assert "Reset Calibration to Neutral" not in labels
 
 
 def test_1d_horizon_renders_from_stored_row_without_daily_plan(app, monkeypatch):
@@ -565,16 +545,13 @@ def test_1d_horizon_renders_from_stored_row_without_daily_plan(app, monkeypatch)
         rendered.append(sim)
 
     monkeypatch.setattr(Store, "qf_horizon_plans", plans)
+    monkeypatch.setattr(qf_horizons, "has_perp_market_data", lambda _market: True)
     monkeypatch.setattr(charts, "render_qf_projected_candles_chart", capture)
     monkeypatch.setattr(charts, "render_qf_horizon_chart", capture)
 
     at = visit(app, "qf")
-    markdown = " ".join(item.value for item in at.markdown)
 
     assert not at.exception, [error.value for error in at.exception]
-    assert any("No separate daily trade plan is stored" in item.value for item in at.info)
-    assert "$45,710" in markdown and "$49,323" in markdown
-    assert "$46,400" not in markdown and "$49,353" not in markdown
     assert len(rendered) == 2
     assert all(sim["exact_target_price"] == 45_709.63 for sim in rendered)
     assert all(sim["active_scenario_view"]["invalidation"] == {"above": 49_322.83}

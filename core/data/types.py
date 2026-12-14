@@ -29,6 +29,7 @@ class Availability(BaseModel):
 class SpotSnapshot(Availability):
     symbol: str = "BTC/USD"
     last: Optional[float] = None
+    perp_mark_price: Optional[float] = None
     frames: dict[str, pd.DataFrame] = Field(default_factory=dict)
 
 

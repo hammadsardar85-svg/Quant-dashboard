@@ -161,6 +161,14 @@ def _clip(value: float, lo: float = -1.0, hi: float = 1.0) -> float:
     return max(lo, min(hi, float(value)))
 
 
+def _finite(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _direction_from_drift(net_drift: float) -> str:
     if net_drift > DIRECTION_DEADBAND:
         return "bullish"
@@ -271,7 +279,33 @@ def cache_key(horizon: str, candle_open_ms: int, spot: float | None) -> tuple[st
     return (horizon, int(candle_open_ms), rounded)
 
 
+def has_perp_market_data(m) -> bool:
+    """Only Gate's BTC_USDT perpetual feed is a valid Quant Forecast price source."""
+    snapshot = getattr(m, "spot", None)
+    return bool(
+        getattr(snapshot, "available", False)
+        and str(getattr(snapshot, "source", "")).lower() == "gate.io btc_usdt perp"
+        and str(getattr(snapshot, "symbol", "")).upper() == "BTC_USDT PERP"
+    )
+
+
+def _perp_price(m, fallback: float | None = None) -> float | None:
+    if not has_perp_market_data(m):
+        return None
+    snapshot = m.spot
+    value = getattr(snapshot, "last", None)
+    if value is None:
+        value = fallback
+    try:
+        price = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return price if math.isfinite(price) and price > 0 else None
+
+
 def _frame(m, horizon: str) -> pd.DataFrame | None:
+    if not has_perp_market_data(m):
+        return None
     spec = HORIZONS[horizon]
     df = (getattr(getattr(m, "spot", None), "frames", None) or {}).get(spec.base_candle)
     if df is None or df.empty:
@@ -438,9 +472,45 @@ def _gamma(m, desk: str) -> dict:
     return gamma if isinstance(gamma, dict) else {"available": False, "regime": "unknown"}
 
 
+def _perp_adjusted_gamma(m, desk: str) -> dict:
+    gamma = json_safe_copy(_gamma(m, desk))
+    if not gamma.get("available") or not has_perp_market_data(m):
+        return gamma
+    options = getattr(m, "options", None)
+    index_spot = gamma.get("spot") or getattr(options, "underlying_price", None)
+    snapshot = m.spot
+    perp_mark = (getattr(snapshot, "perp_mark_price", None)
+                 or getattr(snapshot, "last", None))
+    try:
+        index_spot = float(index_spot)
+        perp_mark = float(perp_mark)
+    except (TypeError, ValueError, OverflowError):
+        index_spot = perp_mark = math.nan
+    if not (math.isfinite(index_spot) and index_spot > 0
+            and math.isfinite(perp_mark) and perp_mark > 0):
+        gamma.update({
+            "available": False,
+            "regime": "unknown",
+            "basis_error": "Perp mark or Deribit index price unavailable; unadjusted gamma levels omitted.",
+        })
+        for key in ("call_wall", "put_wall", "zero_gamma_level", "max_gamma_strike"):
+            gamma.pop(key, None)
+        return gamma
+    basis = perp_mark - index_spot
+    gamma["deribit_index_spot"] = index_spot
+    gamma["perp_mark_price"] = perp_mark
+    gamma["perp_basis"] = basis
+    for key in ("call_wall", "put_wall", "zero_gamma_level", "max_gamma_strike"):
+        if gamma.get(key) is not None:
+            gamma[key] = round(float(gamma[key]) + basis, 2)
+    return gamma
+
+
 def _flow_frame(m, spec: HorizonSpec) -> pd.DataFrame | None:
     flow = getattr(m, "taker_flow", None)
     frames = (getattr(flow, "frames", None) or {}) if getattr(flow, "available", False) else {}
+    if str(getattr(flow, "contract", "")).upper() != "BTC_USDT":
+        return None
     df = frames.get(spec.flow_primary)
     if df is None or df.empty:
         df = frames.get(spec.flow_secondary) if spec.flow_secondary else None
@@ -559,6 +629,59 @@ def _higher_bias_direction(context: dict[str, dict] | None,
     return None
 
 
+def _nearest_locked_parent(horizon: str,
+                           context: dict[str, dict] | None) -> tuple[str, dict, str] | None:
+    nearest_first = {
+        "1h": ("4h", "1d", "1w", "1M"),
+        "4h": ("1d", "1w", "1M"),
+        "1d": ("1w", "1M"),
+        "1w": ("1M",),
+        "1M": (),
+    }.get(horizon, ())
+    for name in nearest_first:
+        parent = (context or {}).get(name) or {}
+        if not parent.get("available"):
+            continue
+        direction = _context_direction(parent)
+        if direction in ("bullish", "bearish"):
+            return name, parent, direction
+    return None
+
+
+def _in_htf_reversal_zone(parent: dict, price: float) -> bool:
+    candidates = []
+    for key in ("reversal_zones", "exhaustion_zones"):
+        zones = parent.get(key) or []
+        candidates.extend(zones.values() if isinstance(zones, dict) else zones)
+    structure = parent.get("structural_zones") or {}
+    candidates.extend(
+        structure.get(key) for key in ("support", "resistance")
+        if isinstance(structure.get(key), dict)
+    )
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        try:
+            low, high = float(candidate["low"]), float(candidate["high"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(low) and math.isfinite(high) and low <= price <= high:
+            return True
+    return False
+
+
+def _parent_invalidation(parent: dict, direction: str) -> float | None:
+    active = parent.get("active_scenario_view") or {}
+    levels = (active.get("invalidation") or parent.get("invalidation_a")
+              or parent.get("invalidation") or {})
+    side = "above" if direction == "bearish" else "below"
+    try:
+        value = float(levels.get(side))
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 def _continuous_alignment_score(velocity_side: str, iv_skew: float | None,
                                context: dict[str, dict] | None,
                                sigma_log_ratio: float = 0.0,
@@ -648,20 +771,24 @@ def _factor_scores(df: pd.DataFrame, m, spec: HorizonSpec, iv_skew: float | None
     funding_score = 0.0
     if flow_df is not None:
         if "delta" in flow_df and len(flow_df):
-            delta = flow_df["delta"].astype(float).tail(24)
+            delta = flow_df["delta"].astype(float).tail(8)
             gross = float(delta.abs().sum())
             flow_score = _clip(float(delta.sum()) / gross * 2.0) if gross > 0 else 0.0
         if {"timestamp", "oi_btc"}.issubset(flow_df.columns):
             oi = flow_df["oi_btc"].astype(float).dropna()
-            n = max(2, min(24, len(oi) // 2))
+            n = max(2, min(8, len(oi) - 1))
             if len(oi) >= n + 1 and float(oi.iloc[-1 - n]) > 0:
                 oi_change = float(oi.iloc[-1] / oi.iloc[-1 - n] - 1.0)
                 oi_score = _clip(math.copysign(1.0, momentum_return) * math.tanh(oi_change * 100 / 3.0))
         if "funding_rate" in flow_df:
             rates = flow_df["funding_rate"].astype(float).dropna()
             if len(rates):
-                rate = float(rates.iloc[-1])
-                funding_score = _clip(-math.tanh((rate - 0.0001) / 0.0003))
+                recent = rates.tail(48)
+                rate = float(recent.iloc[-1])
+                spread = float(recent.std(ddof=1)) if len(recent) > 1 else 0.0
+                z_score = ((rate - float(recent.mean())) / spread
+                           if spread > 1e-12 else 0.0)
+                funding_score = _clip(-math.tanh(z_score / 2.0))
 
     skew_score = _clip(-float(iv_skew) / 10.0) if iv_skew is not None else 0.0
     gamma_score = 0.0
@@ -710,6 +837,38 @@ def _factor_scores(df: pd.DataFrame, m, spec: HorizonSpec, iv_skew: float | None
             "note": note,
         }
         for name, (score, note) in raw.items()
+    }
+
+
+def _perp_derivatives_metrics(m, spec: HorizonSpec) -> dict:
+    flow = _flow_frame(m, spec)
+    if flow is None:
+        return {
+            "perp_cvd_8": None,
+            "perp_taker_delta_8": None,
+            "perp_open_interest_delta_8_pct": None,
+            "perp_funding_rate_z_score": None,
+        }
+    delta = (flow["delta"].astype(float).dropna().tail(8)
+             if "delta" in flow else pd.Series(dtype=float))
+    cvd = float(delta.sum()) if not delta.empty else None
+    oi_delta_pct = None
+    if "oi_btc" in flow:
+        oi = flow["oi_btc"].astype(float).dropna().tail(9)
+        if len(oi) > 1 and float(oi.iloc[0]) > 0:
+            oi_delta_pct = (float(oi.iloc[-1]) / float(oi.iloc[0]) - 1.0) * 100.0
+    funding_z = None
+    if "funding_rate" in flow:
+        rates = flow["funding_rate"].astype(float).dropna().tail(48)
+        if len(rates) > 1:
+            spread = float(rates.std(ddof=1))
+            if spread > 1e-12:
+                funding_z = (float(rates.iloc[-1]) - float(rates.mean())) / spread
+    return {
+        "perp_cvd_8": cvd,
+        "perp_taker_delta_8": cvd,
+        "perp_open_interest_delta_8_pct": oi_delta_pct,
+        "perp_funding_rate_z_score": funding_z,
     }
 
 
@@ -1679,7 +1838,7 @@ def _sync_horizon_outputs(sim: dict) -> None:
         sim["invalidation"] = {"below": round(origin - 1.5 * horizon_sigma_dollars, 2)}
     else:
         sim["primary_target_side"] = "NEUTRAL"
-        sim["invalidation"] = {}
+        sim["invalidation"] = {"above": round(origin + max(abs(origin) * 0.005, 0.01), 2)}
     _sync_primary_target(sim)
     sim["step_breakdown"] = _step_breakdown(
         str(sim.get("horizon") or "4h"), candles, sim.get("volatility_schedule") or {})
@@ -2479,9 +2638,12 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     if horizon not in HORIZONS:
         raise KeyError(f"unknown horizon {horizon}")
     m = sanitize_spot_tick(m, now_ms)
-    if continuation and horizon in ("1w", "1M"):
-        return {"available": False, "horizon": horizon,
-                "reason": "weekly and monthly anchors cannot be continued mid-window"}
+    if not has_perp_market_data(m):
+        return {
+            "available": False,
+            "horizon": horizon,
+            "reason": "Quant Forecast requires Gate.io BTC_USDT perpetual candles and price.",
+        }
     if horizon == "1h" and not (higher_tf_context or {}).get("4h", {}).get("available"):
         context = dict(higher_tf_context or {})
         context["4h"] = build_horizon(
@@ -2517,7 +2679,10 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     if df is None or len(df) < 3:
         return {"available": False, "horizon": horizon, "reason":
                 f"needs at least 3 {spec.base_candle} candles"}
-    spot = float(getattr(getattr(m, "spot", None), "last", None) or df["close"].iloc[-1])
+    spot = _perp_price(m, float(df["close"].iloc[-1]))
+    if spot is None:
+        return {"available": False, "horizon": horizon,
+                "reason": "BTC_USDT perpetual live price is unavailable."}
     window_open_ms, window_close_ms = window_bounds(horizon, now_ms)
     origin = (spot if continuation
               else _window_open_price(df, window_open_ms, spec.bar_ms))
@@ -2561,9 +2726,19 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
             for s in sigmas
         ]
 
-    gamma = _gamma(m, spec.gamma_desk)
-    gamma_scale = 0.88 if gamma.get("available") and gamma.get("regime") == "positive" else \
-                  1.12 if gamma.get("available") and gamma.get("regime") == "negative" else 1.0
+    gamma = _perp_adjusted_gamma(m, spec.gamma_desk)
+    locked_parent = _nearest_locked_parent(horizon, higher_tf_context)
+    parent_payload = locked_parent[1] if locked_parent else {}
+    inherited_gamma_regime = parent_payload.get("gamma_regime")
+    inherited_gamma_scale = parent_payload.get("gamma_scale")
+    if inherited_gamma_regime:
+        gamma["regime"] = inherited_gamma_regime
+    gamma_scale = (
+        float(inherited_gamma_scale)
+        if inherited_gamma_scale is not None else
+        0.88 if gamma.get("available") and gamma.get("regime") == "positive" else
+        1.12 if gamma.get("available") and gamma.get("regime") == "negative" else 1.0
+    )
     sigmas = [s * gamma_scale for s in sigmas]
     baseline_sigmas = list(sigmas)
     base_terminal_sigma = math.sqrt(sum(s * s for s in sigmas))
@@ -2576,6 +2751,11 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     velocity_elasticity = float(live_calibration["velocity_elasticity"])
     drift_bias_adjustment = float(
         live_calibration["effective_drift_bias_adjustment"])
+    if locked_parent:
+        inherited_drift = parent_payload.get(
+            "calibration_drift_bias", parent_payload.get("drift_bias_adjustment"))
+        if inherited_drift is not None:
+            drift_bias_adjustment = float(inherited_drift)
     sigmas = [s * calibration_multiplier for s in sigmas]
 
     skew_tail = _clip((iv_skew or 0.0) / 40.0, -0.25, 0.25)
@@ -2624,6 +2804,16 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     velocity_drift_adjustment = 0.0
     strong_consensus_override = False
     alignment, drift_scale = _higher_tf_alignment(horizon, net_score, higher_tf_context)
+    directional_lock_exempt = bool(
+        locked_parent and _in_htf_reversal_zone(parent_payload, spot))
+    if locked_parent and not directional_lock_exempt:
+        locked_direction = locked_parent[2]
+        parent_drift = abs(float(parent_payload.get("net_drift") or 0.0))
+        minimum_locked_score = max(DIRECTION_DEADBAND + 0.001, parent_drift)
+        net_score = (
+            max(net_score, minimum_locked_score) if locked_direction == "bullish"
+            else min(net_score, -minimum_locked_score)
+        )
     regime = _direction_from_drift(net_score)
     primary_side = "UP" if regime == "bullish" else "DOWN" if regime == "bearish" else "NEUTRAL"
     drift = np.zeros(len(sigmas))
@@ -2855,7 +3045,8 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     else:
         invalidation = {"above": round(
             origin + 1.5 * abs(origin) * math.sqrt(sum(s * s for s in sigmas[:steps])), 2)}
-
+    if not invalidation or next(iter(invalidation.values()), None) is None:
+        invalidation = {"above": round(origin + max(origin * 0.005, 0.01), 2)}
     levels: list[dict] = []
     for label, key in (
         ("Call Wall", "call_wall"), ("Put Wall", "put_wall"), ("Zero Gamma Flip", "zero_gamma_level")
@@ -2908,6 +3099,7 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     else:
         primary_price = projected_close_price
     monthly_context = (higher_tf_context or {}).get("1M") or {}
+    derivatives_metrics = _perp_derivatives_metrics(m, spec)
     inherited_levels = {}
     if dealer_call_wall is not None:
         inherited_levels["dealer_call_wall"] = float(dealer_call_wall)
@@ -2933,7 +3125,13 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         "window_open_ms": window_open_ms,
         "window_close_ms": window_close_ms,
         "origin": round(origin, 2),
+        "live_price": round(spot, 2),
         "method": "3,000 deterministic Monte Carlo paths; GARCH/IV variance blend",
+        "expected_range": round(expected_projected_range, 2),
+        "perp_mark_price": gamma.get("perp_mark_price"),
+        "deribit_index_spot": gamma.get("deribit_index_spot"),
+        "perp_basis": gamma.get("perp_basis"),
+        **derivatives_metrics,
         "rv_ann": rv_ann,
         "iv_ann": iv_ann,
         "iv_atm": iv_atm,
@@ -2950,6 +3148,10 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         "iv_weight": spec.iv_weight,
         "gamma_regime": gamma.get("regime"),
         "gamma_scale": gamma_scale,
+        "calibration_drift_bias": drift_bias_adjustment,
+        "locked_parent_horizon": locked_parent[0] if locked_parent else None,
+        "directional_lock": locked_parent[2] if locked_parent else None,
+        "directional_lock_exempt": directional_lock_exempt,
         "sigma_calibration_multiplier": calibration_multiplier,
         "historical_sigma_multiplier": float(live_calibration["sigma_multiplier"]),
         "effective_sigma_mult": calibration_multiplier,
@@ -3041,6 +3243,20 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         "touch_probabilities": {lv["label"]: lv["p_touch"] for lv in levels},
     }
     _sync_horizon_outputs(result)
+    if locked_parent and not directional_lock_exempt:
+        parent_level = _parent_invalidation(parent_payload, locked_parent[2])
+        if parent_level is not None:
+            if locked_parent[2] == "bearish" and result["invalidation"].get("above") is not None:
+                result["invalidation"]["above"] = (
+                    math.floor(min(float(result["invalidation"]["above"]), parent_level) * 100)
+                    / 100
+                )
+            elif locked_parent[2] == "bullish" and result["invalidation"].get("below") is not None:
+                result["invalidation"]["below"] = (
+                    math.ceil(max(float(result["invalidation"]["below"]), parent_level) * 100)
+                    / 100
+                )
+    invalidation = result["invalidation"]
     if horizon == "1w":
         _weekly_velocity_blocks(result, now_ms)
     elif horizon == "1d":
@@ -3101,6 +3317,190 @@ def _level_odds(label: str, price: float, spot: float,
         "side": side,
         "distance_pct": round((price / spot - 1.0) * 100.0, 3) if spot else 0.0,
         "p_touch": float(np.mean(hit)),
+    }
+
+
+def recalibrate_on_double_failure(store, m, row: dict, outcome: dict,
+                                  now_ms: int, daily_plan: dict | None = None) -> dict:
+    """Re-anchor an active short horizon after both committed invalidations fail."""
+    horizon = str(row.get("horizon") or "")
+    if horizon not in HORIZONS:
+        raise ValueError(f"unknown horizon {horizon!r} for double-failure recalibration")
+    if not has_perp_market_data(m):
+        raise ValueError("Double-failure recalibration requires BTC_USDT perpetual data.")
+
+    payload = row.get("payload") or {}
+    opened = int(row.get("window_open_ms") or payload.get("window_open_ms") or 0)
+    closed = int(row.get("window_close_ms") or payload.get("window_close_ms") or 0)
+    duration = max(closed - opened, 1)
+    recalibration = payload.get("auto_recovery") or {}
+    recalibration_count = int(recalibration.get("recalibration_count") or
+                              (1 if recalibration else 0))
+    max_recalibrations = {"1h": 1, "4h": 1, "1d": 2, "1w": 1, "1M": 1}[horizon]
+    final_quarter_start = closed - duration // 4
+    if recalibration_count and now_ms >= final_quarter_start:
+        return {
+            "state": "STAND ASIDE",
+            "recalibration_count": recalibration_count,
+            "max_recalibrations": max_recalibrations,
+        }
+    if recalibration_count >= max_recalibrations:
+        return {
+            "state": "RECALIBRATION CAP REACHED",
+            "recalibration_count": recalibration_count,
+            "max_recalibrations": max_recalibrations,
+        }
+
+    min_remaining_window = max(
+        60_000, min(HORIZONS[horizon].projected_candle_ms, duration * 0.05))
+    if int(now_ms) >= closed - min_remaining_window:
+        return {
+            "state": "WINDOW CLOSING",
+            "recalibration_count": recalibration_count,
+            "max_recalibrations": max_recalibrations,
+        }
+
+    actual_high = _finite(outcome.get("actual_high"))
+    actual_low = _finite(outcome.get("actual_low"))
+    realized_range = (
+        actual_high - actual_low
+        if actual_high is not None and actual_low is not None else 0.0
+    )
+    expected_range = _finite(payload.get("expected_range"))
+    if expected_range is None:
+        high = _finite((payload.get("projected_high") or {}).get("price"))
+        low = _finite((payload.get("projected_low") or {}).get("price"))
+        expected_range = high - low if high is not None and low is not None else 0.0
+    invalidation_a = outcome.get("invalidation_a") or payload.get("invalidation_a") or {}
+    invalidation_b = outcome.get("invalidation_b") or payload.get("invalidation_b") or {}
+    both_breached = bool(
+        outcome.get("scenario_a_breach_ms") is not None
+        and outcome.get("scenario_b_breach_ms") is not None
+    )
+    if not both_breached and actual_high is not None and actual_low is not None:
+        both_breached = bool(
+            (invalidation_a.get("below") is not None
+             and actual_low <= float(invalidation_a["below"])
+             or invalidation_a.get("above") is not None
+             and actual_high >= float(invalidation_a["above"]))
+            and
+            (invalidation_b.get("below") is not None
+             and actual_low <= float(invalidation_b["below"])
+             or invalidation_b.get("above") is not None
+             and actual_high >= float(invalidation_b["above"]))
+        )
+    if expected_range > 0 and realized_range > 1.25 * expected_range:
+        failure_classification = "volatility_expansion_sweep"
+    elif both_breached:
+        failure_classification = "whipsaw_reversal"
+    else:
+        failure_classification = "double_invalidation"
+
+    from core import qf_selfaudit
+    prior_calibration = qf_selfaudit.get_calibrated_sigma_multiplier(store, horizon)
+    sigma_multiplier = min(float(prior_calibration["sigma_multiplier"]) * 1.25, 1.50)
+    calibration_state = store.qf_calibration_state(horizon)
+    factor_multipliers = (
+        (calibration_state or {}).get("factor_multipliers")
+        or {name: 1.0 for name in FACTOR_WEIGHTS}
+    )
+    velocity_elasticity = float(
+        (calibration_state or {}).get("velocity_elasticity")
+        or prior_calibration.get("velocity_elasticity") or 1.0
+    )
+    store.put_qf_calibration_state(
+        horizon, factor_multipliers, sigma_multiplier, 0.0, int(now_ms),
+        f"Double-failure recalibration {recalibration_count + 1}: "
+        f"{failure_classification}; signed drift reset.",
+        velocity_elasticity=velocity_elasticity,
+    )
+
+    spec = HORIZONS[horizon]
+    frame = _frame(m, horizon)
+    recent_closes = (
+        frame["close"].astype(float).tail(8)
+        if frame is not None and "close" in frame else pd.Series(dtype=float)
+    )
+    momentum = (
+        float(recent_closes.iloc[-1] / recent_closes.iloc[0] - 1.0)
+        if len(recent_closes) > 1 and float(recent_closes.iloc[0]) > 0 else 0.0
+    )
+    flow_frame = _flow_frame(m, spec)
+    recent_taker_delta = (
+        float(flow_frame["delta"].astype(float).dropna().tail(8).sum())
+        if flow_frame is not None and "delta" in flow_frame else 0.0
+    )
+    momentum_direction = "bullish" if momentum > 0 else "bearish" if momentum < 0 else "neutral"
+    taker_direction = (
+        "bullish" if recent_taker_delta > 0 else
+        "bearish" if recent_taker_delta < 0 else "neutral"
+    )
+    recalibration_signal = {
+        "bars": 8,
+        "momentum_return": momentum,
+        "perp_taker_delta": recent_taker_delta,
+        "momentum_direction": momentum_direction,
+        "perp_taker_direction": taker_direction,
+    }
+
+    existing_horizons = {}
+    for parent in ("1M", "1w", "1d", "4h", "1h"):
+        if parent == horizon:
+            continue
+        parent_open, _ = window_bounds(parent, now_ms)
+        existing = store.qf_horizon_plan(parent, parent_open)
+        if existing and (existing.get("payload") or {}).get("available"):
+            existing_horizons[parent] = {
+                **json_safe_copy(existing["payload"]),
+                "plan_status": existing.get("status") or "SCENARIO A ACTIVE",
+            }
+    rebuilt = build_horizon_bundle(
+        m, int(now_ms), daily_plan=daily_plan,
+        existing_horizons=existing_horizons, store=store,
+        continuation_horizons={horizon},
+    )
+    replacement = rebuilt.get(horizon) or {}
+    if not replacement.get("available"):
+        raise RuntimeError(
+            f"Could not build the remaining {horizon} forecast: "
+            f"{replacement.get('reason') or 'unavailable'}"
+        )
+    perp_price = _perp_price(m)
+    if perp_price is None:
+        raise RuntimeError("BTC_USDT perpetual price became unavailable during recalibration.")
+    next_count = recalibration_count + 1
+    replacement = json_safe_copy(replacement)
+    replacement.update({
+        "origin": round(perp_price, 2),
+        "live_price": round(perp_price, 2),
+        "window_open_ms": opened,
+        "window_close_ms": closed,
+        "version": int(row.get("version") or 0) + 1,
+        "plan_status": "RECALIBRATED · SCENARIO A ACTIVE",
+        "recalibration_failure_classification": failure_classification,
+        "recalibration_signal": recalibration_signal,
+        "recalibrated_sigma_multiplier": sigma_multiplier,
+        "auto_recovery": {
+            "source": "horizon_double",
+            "failed_version": int(row.get("version") or 0),
+            "recovered_at_ms": int(now_ms),
+            "recalibration_count": next_count,
+            "max_recalibrations": max_recalibrations,
+            "failure_classification": failure_classification,
+            "breach_timestamps": outcome.get("breach_timestamps") or {},
+            "recent_momentum": momentum,
+            "recent_perp_taker_delta": recent_taker_delta,
+        },
+    })
+    return {
+        "state": "RECALIBRATED",
+        "payload": replacement,
+        "version": int(row.get("version") or 0) + 1,
+        "recalibration_count": next_count,
+        "max_recalibrations": max_recalibrations,
+        "failure_classification": failure_classification,
+        "mu_recal": sigma_multiplier,
+        "recalibration_signal": recalibration_signal,
     }
 
 

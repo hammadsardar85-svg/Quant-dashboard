@@ -179,7 +179,7 @@ def test_fallback_feed_builds_available_current_hour_forecast(monkeypatch):
     now_ms = latest_15m + 20 * 60_000
     sim = qf_horizons.build_horizon("1h", selected_market, now_ms)
 
-    assert selected_spot.source == "fixture"
+    assert selected_spot.source == "gate.io BTC_USDT perp"
     assert sim["available"] is True, sim.get("reason")
 
 

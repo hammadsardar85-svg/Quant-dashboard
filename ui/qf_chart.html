@@ -3,8 +3,7 @@
 <style>html,body{margin:0;padding:0;background:__PANEL__;font-family:Barlow,system-ui,sans-serif}#chart{width:100%;height:__HEIGHT__px}#legend{position:absolute;z-index:3;left:8px;top:8px;padding:5px 8px;border:1px solid rgba(128,128,128,.35);border-radius:4px;font:11px Barlow,system-ui,sans-serif;max-width:90%}#price-badges{position:absolute;z-index:3;top:0;right:0;width:124px;height:__HEIGHT__px;pointer-events:none;overflow:hidden}.price-badge{position:absolute;right:2px;box-sizing:border-box;max-width:122px;padding:2px 4px;border-left:2px solid;font:10px Barlow,system-ui,sans-serif;line-height:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:rgba(15,20,28,.92);transform:translateY(-50%)}#tooltip{position:absolute;z-index:4;display:none;pointer-events:none;padding:7px 9px;border:1px solid rgba(128,128,128,.45);border-radius:4px;background:rgba(15,20,28,.94);color:#fff;font:11px Barlow,system-ui,sans-serif;line-height:1.5;white-space:nowrap}</style>
 <script src="__LIB__"></script></head><body><div id="chart"></div>
 <div id="price-badges"></div>
-<div id="legend">Projected candles · Green: bullish · Red: bearish · ◇ Prime volatility · ● Pivot / reversal</div>
-<div id="tooltip"></div>
+<div id="legend">Projected OHLC · active invalidation · projected high/low · exact destination</div>
 <script>
 const P = __PAYLOAD__;
 (function(){
@@ -29,10 +28,9 @@ const tick = t => { const k = pktDate(t);
 const rgba = (hex, a) => { const h = hex.replace('#', ''); const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16);
   return 'rgba(' + (n >> 16 & 255) + ',' + (n >> 8 & 255) + ',' + (n & 255) + ',' + a + ')'; };
 legend.style.background = rgba(T.panel, 0.92); legend.style.color = T.text; legend.style.borderColor = T.border;
-const formations = [...new Set((P.projectedCandles || []).map(c => c.formation).filter(Boolean))];
 legend.textContent = P.projectedOnly
-  ? 'Projected OHLC · Green: bullish · Red: bearish · ◇ Prime · ● Pivot · faded: previous window'
-  : 'Recent candles · Median path · shaded ±1σ (68%) · ±2σ (95%) · ±3σ (99.7%)';
+  ? 'Projected OHLC · active invalidation · projected high/low · exact destination'
+  : 'Median path · shaded ±1σ (68%) · dashed ±2σ (95%)';
 const chart = LW.createChart(el, {
   width: el.clientWidth, height: __HEIGHT__,
   layout: { background: { type: 'solid', color: T.panel }, textColor: T.text, fontFamily: 'Barlow, system-ui, sans-serif', attributionLogo: false },
@@ -125,17 +123,14 @@ if (!P.projectedOnly && P.path && P.path.length) {
     paneViews() { return this._views; }
   }
   median.attachPrimitive(new Cone(chart, median, [
-    {high: P.band997High || [], low: P.band997Low || [], color: T.down, alpha: 0.06},
     {high: P.band95High || [], low: P.band95Low || [], color: T.muted, alpha: 0.09},
     {high: P.bandHigh || [], low: P.bandLow || [], color: T.up, alpha: 0.12},
   ]));
   [
-    ['bandHigh', '68% (±1σ)', T.up, LW.LineStyle.Dashed, 0.45],
+    ['bandHigh', '68% (±1σ)', T.up, LW.LineStyle.Solid, 0.45],
     ['band95High', '95% (±2σ)', T.muted, LW.LineStyle.Dashed, 0.60],
-    ['band997High', '99.7% (±3σ)', T.down, LW.LineStyle.Dotted, 0.65],
-    ['bandLow', '68% (±1σ)', T.up, LW.LineStyle.Dashed, 0.45],
+    ['bandLow', '68% (±1σ)', T.up, LW.LineStyle.Solid, 0.45],
     ['band95Low', '95% (±2σ)', T.muted, LW.LineStyle.Dashed, 0.60],
-    ['band997Low', '99.7% (±3σ)', T.down, LW.LineStyle.Dotted, 0.65],
   ].forEach(([key, title, color, style, alpha]) => {
     const series = chart.addSeries(LW.LineSeries, { color: rgba(color, alpha), lineWidth: 1,
       lineStyle: style, priceLineVisible: false, lastValueVisible: false,
@@ -156,15 +151,6 @@ if (P.projectedOnly && P.projectedCandles && P.projectedCandles.length) {
     priceLineVisible: false, lastValueVisible: false });
   if (!badgeSeries) badgeSeries = pc;
   pc.setData(P.projectedCandles.map(c => ({time:c.time, open:c.open, high:c.high, low:c.low, close:c.close})));
-  if (typeof pc.setMarkers === 'function') {
-    pc.setMarkers(P.projectedCandles.filter(c => c.prime || c.pivot).map(c => ({
-      time: c.time,
-      position: c.pivot ? 'belowBar' : 'aboveBar',
-      shape: c.pivot ? 'circle' : 'arrowDown',
-      color: c.pivot ? T.accent : T.down,
-      text: c.pivot ? ('Pivot · ' + (c.formation || '')) : 'Prime'
-    })));
-  }
 }
 // Price badges use explicit pixel spacing so nearby levels remain readable.
 const lastT = P.whitespace.length ? P.whitespace[P.whitespace.length - 1].time : (P.candles.length ? P.candles[P.candles.length - 1].time : P.origin);
@@ -238,23 +224,7 @@ class VLine {
   updateAllViews() { this._views.forEach(v => v.update()); }
   paneViews() { return this._views; }
 }
-if (real) real.attachPrimitive(new VLine(P.now, T.text, 'NOW'));
-const tooltip = document.getElementById('tooltip');
-if (P.projectedOnly) chart.subscribeCrosshairMove(param => {
-  const candle = (P.projectedCandles || []).find(c => c.time === param.time);
-  if (!candle || param.point === undefined || param.point === null) {
-    tooltip.style.display = 'none'; return;
-  }
-  const displayTime = candle.timePkt || full(candle.time);
-  tooltip.innerHTML = '<strong>' + displayTime + '</strong><br>' +
-    (candle.projectedCloseLabel || ('Close ~$' + candle.close.toLocaleString())) + '<br>' +
-    'O ' + candle.open.toLocaleString() + ' · H ' + candle.high.toLocaleString() +
-    ' · L ' + candle.low.toLocaleString() + ' · C ' + candle.close.toLocaleString() +
-    (candle.formation ? '<br>' + candle.formation : '');
-  tooltip.style.display = 'block';
-  tooltip.style.left = Math.min(Math.max(8, param.point.x + 12), el.clientWidth - tooltip.offsetWidth - 8) + 'px';
-  tooltip.style.top = Math.max(8, param.point.y - tooltip.offsetHeight - 12) + 'px';
-});
+if (real && !P.projectedOnly) real.attachPrimitive(new VLine(P.now, T.text, 'NOW'));
 chart.timeScale().fitContent();
 const badgeContainer = document.getElementById('price-badges');
 function layoutPriceBadges() {

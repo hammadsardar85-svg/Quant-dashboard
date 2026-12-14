@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import pathlib
+from datetime import datetime, timezone
 
 import streamlit.components.v1 as components
 
@@ -442,6 +443,7 @@ def qf_horizon_chart_payload(sim: dict, frame, dark: bool = True, signal: bool =
     active_view = sim.get("active_scenario_view") or {}
     projected_source = active_view or sim
     bar_ms = {
+        "1h": 15 * 60_000,
         "4h": 3_600_000,
         "1d": 4 * 3_600_000,
         "1w": 86_400_000,
@@ -502,91 +504,19 @@ def qf_horizon_chart_payload(sim: dict, frame, dark: bool = True, signal: bool =
             band997_h.append({"time": t, "value": float(band997_hi[i])})
         if i < len(band997_lo):
             band997_l.append({"time": t, "value": float(band997_lo[i])})
-    if active_view.get("status", "").upper().startswith("SCENARIO B"):
-        active_candles = active_view.get("projected_candles") or []
-        band68_h = [
-            {"time": int(candle["timestamp_ms"]) // 1000, "value": float(candle["high"])}
-            for candle in active_candles if candle.get("timestamp_ms") is not None
-        ]
-        band68_l = [
-            {"time": int(candle["timestamp_ms"]) // 1000, "value": float(candle["low"])}
-            for candle in active_candles if candle.get("timestamp_ms") is not None
-        ]
-        band95_h, band95_l, band997_h, band997_l = [], [], [], []
-
-    lines = []
-    high = projected_source.get("projected_high") or {}
-    low = projected_source.get("projected_low") or {}
-    if high.get("price"):
-        lines.append({"price": float(high["price"]), "kind": "high", "color": p["up"],
-                      "style": "dotted", "title": "Projected High"})
-    if low.get("price"):
-        lines.append({"price": float(low["price"]), "kind": "low", "color": p["up"],
-                      "style": "dotted", "title": "Projected Low"})
-    close = projected_source.get("projected_close") or {}
-    if close.get("price") is not None:
-        lines.append({"price": float(close["price"]), "kind": "projectedClose",
-                      "color": p["accent"], "style": "solid", "title": "Projected Close"})
-    inv = active_view.get("invalidation") or sim.get("invalidation") or {}
-    if isinstance(inv, dict):
-        inv_values = inv.values()
-    else:
-        inv_values = [inv]
-    lines += [{"price": float(v), "kind": "invalidation", "color": p["down"],
-               "style": "solid", "title": "Invalidation"}
-              for v in inv_values if v is not None]
-    target_overlay = active_view.get("chart_target_overlay") or {}
-    if target_overlay.get("price") is not None:
-        lines.append({
-            "price": float(target_overlay["price"]),
-            "kind": "exactTarget",
-            "color": p["accent"],
-            "style": "solid",
-            "title": "Target",
-        })
-    scenario_b_active = active_view.get("status", "").upper().startswith("SCENARIO B")
-    if not scenario_b_active:
-        scenario_b = sim.get("scenario_b_plan") or {}
-        scenario_b_target = sim.get("scenario_b_target") or scenario_b.get("target") or {}
-        if not isinstance(scenario_b_target, dict):
-            scenario_b_target = {"price": scenario_b_target}
-        if scenario_b_target.get("price") is not None:
-            lines.append({
-                "price": float(scenario_b_target["price"]),
-                "kind": "scenarioBTarget",
-                "color": p["muted"],
-                "style": "dashed",
-                "title": "Scenario B flip target",
-            })
-    spot = sim.get("current_spot")
-    if spot is None:
-        spot = sim.get("current_price", sim.get("live_origin"))
-    if spot is not None:
-        lines.append({
-            "price": float(spot),
-            "kind": "spot",
-            "color": p["text"],
-            "style": "dotted",
-            "title": "Spot",
-        })
-    if not scenario_b_active and sim.get("sigma3_up") is not None:
-        lines.append({"price": float(sim["sigma3_up"]), "kind": "cascade", "color": p["down"], "style": "dotted"})
-    if not scenario_b_active and sim.get("sigma3_dn") is not None:
-        lines.append({"price": float(sim["sigma3_dn"]), "kind": "cascade", "color": p["down"], "style": "dotted"})
-
+    exact_target = (active_view.get("projected_close") or {}).get("price")
+    if exact_target is None:
+        exact_target = (sim.get("projected_close") or {}).get(
+            "price", sim.get("exact_target_price"))
+    if path and exact_target is not None:
+        path[-1]["value"] = float(exact_target)
     last_real = candles[-1]["time"] if candles else projection_start
     future = [x["time"] for x in path if x["time"] > last_real]
     projected_candles = [
         {"time": int(c["timestamp_ms"]) // 1000,
          "open": float(c["open"]), "high": float(c["high"]),
          "low": float(c["low"]), "close": float(c["close"]),
-         "bullish": bool(c["bullish"]),
-         "volLabel": str(c.get("vol_label") or ""),
-         "formation": str(c.get("formation") or ""),
-         "projectedCloseLabel": str(c.get("projected_close_label") or ""),
-         "timePkt": str(c.get("time_pkt") or ""),
-         "prime": bool(c.get("is_prime_window")),
-         "pivot": bool(c.get("is_pivot_window"))}
+         "timePkt": str(c.get("time_pkt") or "")}
         for c in (projected_source.get("projected_candles") or [])
         if int(c.get("timestamp_ms") or 0) > projection_start_ms
     ]
@@ -598,64 +528,30 @@ def qf_horizon_chart_payload(sim: dict, frame, dark: bool = True, signal: bool =
         for candle in (previous_verdict.get("projected_candles") or [])
         if candle.get("timestamp_ms") is not None
     ]
-    boxes = []
-    trade_zones = sim.get("trade_zones") or {}
-    structure = str(sim.get("market_structure") or "")
-    zone_key = "range" if structure.startswith("CHOPPY") else \
-        "support" if structure.endswith("BULLISH)") else "resistance"
-    structural_zones = sim.get("structural_zones") or {}
-    zone = active_view.get("trade_zone")
-    zone = zone or ((sim.get("range_68") or []) if zone_key == "range" else
-            structural_zones.get(zone_key) or
-            trade_zones.get("long_zone" if zone_key == "support" else "short_zone") or {})
-    if zone_key == "range" and len(zone) >= 2:
-        zone_low, zone_high = float(zone[0]), float(zone[1])
-    else:
-        zone_low, zone_high = float(zone.get("low") or 0), float(zone.get("high") or 0)
-    if zone_low > 0 and zone_high >= zone_low:
-        end_time = (projected_candles[-1]["time"] if projected_candles else
-                    (future[-1] if future else projection_start))
-        boxes.append({"t1": projection_start, "t2": end_time,
-                      "p1": zone_low, "p2": zone_high, "kind": zone_key})
-    spot_price = float(sim.get("origin") or 0)
-    liq_candidates = [
-        z for z in (sim.get("liquidation_zones") or [])
-        if z.get("oi_surge") and z.get("low") is not None and z.get("high") is not None
-        and spot_price > 0
-        and abs((float(z["low"]) + float(z["high"])) / 2 - spot_price) / spot_price <= 0.05
-    ]
-    if liq_candidates:
-        magnet = min(liq_candidates,
-                     key=lambda z: abs((float(z["low"]) + float(z["high"])) / 2 -
-                                       float(sim.get("origin") or 0)))
-        magnet_price = (float(magnet["low"]) + float(magnet["high"])) / 2
-        lines.append({"price": magnet_price, "kind": "primaryLiqMagnet",
-                      "color": p["down"], "style": "dotted",
-                      "title": f"Primary Liq Magnet ${magnet_price:,.0f}"})
-    dealer_levels = [
-        {"price": float(level["price"]), "title": str(level.get("label") or "Dealer level"),
-         "color": p["down"] if level.get("side") == "above" else p["up"]}
-        for level in (sim.get("level_odds") or [])
-        if level.get("label") in ("Call Wall", "Put Wall", "Zero Gamma Flip")
-        and level.get("price") is not None
-    ][:3]
-    badge_kinds = {
-        "high": "Projected High", "low": "Projected Low",
-        "projectedClose": "Projected Close", "invalidation": "Invalidation",
-        "exactTarget": "Target", "scenarioBTarget": "Scenario B",
-        "spot": "Spot", "range": "Range", "primaryLiqMagnet": "Liq Magnet",
-    }
+    exact_time = (active_view.get("projected_close") or {}).get("t_ms")
+    if exact_time is None:
+        exact_time = (sim.get("projected_close") or {}).get(
+            "t_ms", sim.get("exact_target_time_ms"))
+    def end_badge(values, title, color):
+        return ({"price": float(values[-1]["value"]), "title": title, "color": color}
+                if values else None)
+
     axis_badges = [
-        {"price": line["price"], "title": badge_kinds[line["kind"]], "color": line["color"]}
-        for line in lines if line["kind"] in badge_kinds
+        badge for badge in (
+            {"price": float(exact_target), "title": "Exact Destination", "color": p["accent"]}
+            if exact_target is not None else None,
+            end_badge(band68_h, "sigma1_up", p["up"]),
+            end_badge(band68_l, "sigma1_dn", p["up"]),
+            end_badge(band95_h, "sigma2_up", p["muted"]),
+            end_badge(band95_l, "sigma2_dn", p["muted"]),
+        ) if badge is not None
     ]
-    for band, title, color in (
-        (band68_h, "1σ High", p["up"]), (band68_l, "1σ Low", p["up"]),
-        (band95_h, "2σ High", p["muted"]), (band95_l, "2σ Low", p["muted"]),
-    ):
-        if band:
-            axis_badges.append({"price": float(band[-1]["value"]), "title": title, "color": color})
-    axis_badges.extend(dealer_levels)
+    lines = []
+    boxes = []
+    dealer_levels = []
+    candles = []
+    future = []
+    band997_h, band997_l = [], []
     return {"theme": {k: p[k] for k in ("panel", "border", "grid", "text", "muted", "accent", "up", "down", "now")},
             "horizon": horizon,
             "candles": candles, "whitespace": [{"time": t} for t in future],
@@ -696,6 +592,75 @@ def render_qf_horizon_chart(sim: dict, frame, dark: bool = True, height: int = 5
 def build_qf_projected_candles_chart_html(sim: dict, frame, dark: bool = True, height: int = 420,
                                           signal: bool = True, now_ms: int | None = None) -> str:
     payload = qf_horizon_chart_payload(sim, frame, dark, signal, now_ms)
+    active_view = sim.get("active_scenario_view") or {}
+    active_status = str(
+        active_view.get("status") or sim.get("plan_status") or ""
+    ).upper()
+    scenario_b_active = active_status.startswith("SCENARIO B")
+
+    def pkt_time(value):
+        if value is None:
+            return ""
+        return datetime.fromtimestamp(
+            (int(value) + 5 * 60 * 60 * 1000) / 1000,
+            timezone.utc,
+        ).strftime("%Y-%m-%d %H:%M PKT")
+
+    invalidation = active_view.get("invalidation")
+    if not invalidation:
+        invalidation = (
+            sim.get("invalidation_b") if scenario_b_active
+            else sim.get("invalidation_a") or sim.get("invalidation")
+        ) or {}
+    invalidation_price = next(
+        (float(value) for value in invalidation.values() if value is not None), None
+    )
+    high = active_view.get("projected_high") or sim.get("projected_high") or {}
+    low = active_view.get("projected_low") or sim.get("projected_low") or {}
+    close = active_view.get("projected_close") or sim.get("projected_close") or {}
+    close_price = close.get("price")
+    if close_price is None:
+        close_price = sim.get("exact_target_price")
+
+    levels = [
+        ("Invalidation", invalidation_price, "invalidation", payload["theme"]["down"], ""),
+        ("Projected High", high.get("price"), "high", payload["theme"]["up"],
+         pkt_time(high.get("t_ms"))),
+        ("Projected Low", low.get("price"), "low", payload["theme"]["up"],
+         pkt_time(low.get("t_ms"))),
+        ("Projected Close / Exact Destination", close_price, "projectedClose",
+         payload["theme"]["accent"], pkt_time(close.get("t_ms"))),
+    ]
+    lines, badges = [], []
+    for label, price, kind, color, stamp in levels:
+        if price is None:
+            continue
+        title = f"{label} · {stamp}" if stamp else label
+        line = {"price": float(price), "kind": kind, "color": color,
+                "style": "solid", "title": title}
+        lines.append(line)
+        badges.append({"price": float(price), "title": title, "color": color})
+
+    payload.update({
+        "candles": [],
+        "whitespace": [],
+        "path": [],
+        "bandHigh": [],
+        "bandLow": [],
+        "band95High": [],
+        "band95Low": [],
+        "band997High": [],
+        "band997Low": [],
+        "projectedCandles": [
+            {key: candle[key] for key in ("time", "open", "high", "low", "close")}
+            for candle in payload["projectedCandles"]
+        ],
+        "previousWindow": None,
+        "dealerLevels": [],
+        "axisBadges": badges,
+        "lines": lines,
+        "boxes": [],
+    })
     payload["projectedOnly"] = True
     p = palette(dark, signal)
     text = json.dumps(payload, separators=(",", ":"))

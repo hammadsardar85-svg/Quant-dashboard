@@ -97,14 +97,20 @@ async def fetch_gate_candles(client: httpx.AsyncClient) -> SpotSnapshot:
             frames["1w"] = resample(daily, 10080)
         tick = res[-1]
         last = None
+        mark_price = None
         if not isinstance(tick, Exception) and isinstance(tick, list) and tick:
             try:
                 last = float(tick[0]["last"])
             except (KeyError, TypeError, ValueError):
                 last = None
+            try:
+                mark_price = float(tick[0]["mark_price"])
+            except (KeyError, TypeError, ValueError):
+                mark_price = None
         if last is None:
             last = float(frames["1h"]["close"].iloc[-1])
-        return SpotSnapshot(source=SOURCE, symbol="BTC_USDT perp", last=last, frames=frames)
+        return SpotSnapshot(source=SOURCE, symbol="BTC_USDT perp", last=last,
+                            perp_mark_price=mark_price or last, frames=frames)
     except Exception as e:  # noqa: BLE001 - provider boundary
         log.error("gate candles unavailable: %s", e)
         return SpotSnapshot.unavailable(SOURCE, str(e))

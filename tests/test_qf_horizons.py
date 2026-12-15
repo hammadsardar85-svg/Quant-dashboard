@@ -882,6 +882,78 @@ def test_horizon_audit_shows_loaded_postmortems_during_an_active_window():
     assert "No closed horizon window has been graded yet" not in rendered
 
 
+def test_horizon_audit_ignores_scored_rows_for_an_open_window_and_uses_live_diagnostics():
+    from core.qf_selfaudit import horizon_audit
+
+    now_ms = 1_700_100_000_000
+    opened, closed = qf_horizons.window_bounds("4h", now_ms)
+
+    class Store:
+        def qf_horizon_plans(self, **_kwargs):
+            return [{
+                "window_open_ms": opened,
+                "window_close_ms": closed,
+                "scored_ms": now_ms,
+                "outcome": {"graded": True, "verdict": "HIT"},
+            }]
+
+        def qf_selfaudits(self, **_kwargs):
+            return []
+
+        def qf_calibration_state(self, _horizon):
+            return None
+
+    audit = horizon_audit(
+        Store(), "4h", {}, now_ms=now_ms,
+        simulation={
+            "effective_sigma_mult": 1.15,
+            "drift_bias_adjustment": 0.0,
+            "htf_clamp_weight": 0.85,
+        },
+    )
+    rendered = panels.qf_horizon_audit_html(audit)
+
+    assert audit["graded_windows"] == 0
+    assert audit["active_window_in_progress"] is True
+    assert "0/0" in rendered
+    assert "✓ HIT" not in rendered and "✓ MET" not in rendered
+    assert "1.150" in rendered and "+0.000" in rendered and "0.850" in rendered
+
+
+def test_horizon_audit_hides_positive_badges_while_active_window_is_open():
+    rendered = panels.qf_horizon_audit_html({
+        "windows": 3, "graded_windows": 3, "active_window_in_progress": True,
+        "latest_verdict": "HIT", "scenario_a_hits": 1,
+        "root_cause": "scenario_a_target_hit_invalidation_held",
+    })
+
+    assert "✓ HIT" not in rendered and "✓ MET" not in rendered
+    assert "scenario_a_target_hit_invalidation_held" in rendered
+
+
+def test_monthly_gamma_pin_and_spot_context_are_labeled():
+    market = _market()
+    gamma = {
+        "available": True, "regime": "positive", "spot": market.spot.last,
+        "call_wall": 50_000.0, "put_wall": 50_000.0,
+        "zero_gamma_level": 48_000.0,
+    }
+    market.options.gamma = gamma
+    market.options.gamma_by_desk["monthly"] = gamma
+    sim = qf_horizons.build_horizon("1M", market, 1_700_100_000_000)
+    sim.update({
+        "origin": 59_580.0,
+        "current_spot": 45_491.0,
+    })
+    rendered = panels.qf_horizon_overview_html(sim)
+
+    assert sim["gamma_wall_pin"] is True
+    assert any(level["label"] == "Gamma Pin (Call/Put Wall)"
+               for level in sim["level_odds"])
+    assert "pin strike $50,000" in rendered
+    assert "Current spot $45,491 is -23.6% from the monthly origin $59,580" in rendered
+
+
 def test_exact_projected_candle_resolution_and_ohlc():
     m = _market()
     expected = {"4h": ("1h", 4), "1d": ("4h", 6), "1w": ("1d", 7)}
@@ -2054,23 +2126,85 @@ def test_1d_decision_card_uses_locked_turso_target_and_invalidation():
     store.close()
 
 
+def test_sparse_stored_plan_chart_keeps_levels_and_uses_only_finite_values():
+    from ui.charts import build_qf_projected_candles_chart_html
+
+    now_ms = 1_700_100_000_000
+    close_ms = now_ms + DAY
+    sim = {
+        "available": True,
+        "horizon": "1d",
+        "created_ms": now_ms,
+        "window_close_ms": close_ms,
+        "origin": 80_000.0,
+        "directional_regime": "BEARISH",
+        "exact_target_price": 78_000.0,
+        "exact_target_time_ms": now_ms + HOUR,
+        "projected_high": {"price": 82_000.0, "t_ms": now_ms + HOUR},
+        "projected_low": {"price": 77_500.0, "t_ms": now_ms + HOUR},
+        "invalidation_a": {"above": 82_500.0},
+        "trade_zones": {
+            "short_zone": {"low": 80_500.0, "high": 81_000.0},
+        },
+        "trajectory": [79_500.0, float("nan"), None],
+        "timestamps": [now_ms + HOUR, now_ms + 2 * HOUR, now_ms + 3 * HOUR],
+        "band68_high": [81_000.0, float("nan"), None],
+        "band68_low": [79_000.0, 78_500.0, None],
+        "projected_candles": [],
+    }
+
+    chart = qf_horizon_chart_payload(sim, None, now_ms=now_ms)
+    html = build_qf_projected_candles_chart_html(sim, None, now_ms=now_ms)
+    payload = json.loads(html.split("const P = ", 1)[1].split(";", 1)[0])
+
+    assert chart["candles"] == []
+    assert chart["path"] == [
+        {"time": now_ms // 1000, "value": 80_000.0},
+        {"time": (now_ms + HOUR) // 1000, "value": 78_000.0},
+    ]
+    assert payload["anchorPrice"] == 80_000.0
+    assert payload["windowClose"] == close_ms // 1000
+    assert payload["lines"]
+    assert "A sparse stored plan can have levels but no candles" in html
+    assert "if (P.projectedOnly && (real || badgeSeries))" in html
+
+    created_ms = now_ms - 2 * DAY
+    stale = {
+        **sim,
+        "created_ms": created_ms,
+        "window_open_ms": created_ms,
+        "window_close_ms": created_ms + HOUR,
+        "timestamps": [created_ms + HOUR, created_ms + 2 * HOUR, created_ms + 3 * HOUR],
+        "projected_high": {"price": 82_000.0, "t_ms": created_ms + HOUR},
+        "projected_low": {"price": 77_500.0, "t_ms": created_ms + HOUR},
+    }
+    fallback_chart = qf_horizon_chart_payload(stale, None, now_ms=now_ms)
+
+    assert fallback_chart["now"] == created_ms // 1000
+    assert fallback_chart["path"][-1]["time"] == (created_ms + HOUR) // 1000
+    assert fallback_chart["windowClose"] == (created_ms + HOUR) // 1000
+
+
 def test_active_horizon_selection_requires_covering_window_and_uses_latest_version():
     opened, closed = qf_horizons.window_bounds("1d", 1_700_100_000_000)
     now_ms = opened + 12 * HOUR
     rows = [
         {"id": 1, "horizon": "1d", "window_open_ms": opened,
-         "window_close_ms": closed, "version": 1, "status": "SUPERSEDED"},
+         "window_close_ms": closed, "version": 1, "status": "SUPERSEDED",
+         "payload": {"available": True}},
         {"id": 2, "horizon": "1d", "window_open_ms": opened,
-         "window_close_ms": closed, "version": 2, "status": "SCENARIO A ACTIVE"},
+         "window_close_ms": closed, "version": 2, "status": "SCENARIO A ACTIVE",
+         "payload": {"available": True}},
         {"id": 3, "horizon": "1d", "window_open_ms": opened,
-         "window_close_ms": now_ms, "version": 3, "status": "SCENARIO A ACTIVE"},
+         "window_close_ms": now_ms, "version": 3, "status": "SCENARIO A ACTIVE",
+         "payload": {"available": True}},
     ]
 
     active = panels.select_active_horizon_plan(rows, "1d", opened, now_ms=now_ms)
 
     assert active["id"] == 2
     fallback = panels.select_active_horizon_plan(rows, "1d", opened, now_ms=closed)
-    assert fallback["id"] == 3, "show the latest valid stored plan after its window rolls over"
+    assert fallback["id"] == 3, "the latest valid plan remains visible after rollover"
 
 
 @pytest.mark.parametrize("status", ["SCENARIO A TARGET HIT", "SCENARIO B TARGET HIT"])
@@ -2084,6 +2218,26 @@ def test_active_horizon_selection_accepts_target_hit_rows(status):
     }
 
     assert panels.select_active_horizon_plan([row], "1d", opened, now_ms=now_ms) == row
+
+
+def test_active_horizon_selection_skips_unavailable_latest_and_keeps_closed_plan_fallback():
+    opened, closed = qf_horizons.window_bounds("1d", 1_700_100_000_000)
+    now_ms = opened + 12 * HOUR
+    latest = {
+        "id": 9, "horizon": "1d", "window_open_ms": opened,
+        "window_close_ms": closed, "version": 3, "status": "SCENARIO A ACTIVE",
+        "payload": {"available": False},
+    }
+    previous = {
+        "id": 8, "horizon": "1d", "window_open_ms": opened - DAY,
+        "window_close_ms": opened, "version": 2, "status": "CLOSED",
+        "payload": {"origin": 80_000.0, "exact_target_price": 78_000.0},
+    }
+
+    selected = panels.select_active_horizon_plan(
+        [latest, previous], "1d", opened, now_ms=now_ms)
+
+    assert selected is previous
 
 
 def test_monthly_active_view_uses_locked_close_as_exact_target_and_hides_superseded():
@@ -2608,9 +2762,9 @@ def test_horizon_ui_selects_highest_non_superseded_version():
         {"horizon": "1w", "window_open_ms": 10, "version": 1,
          "status": "SUPERSEDED"},
         {"horizon": "1w", "window_open_ms": 10, "version": 0,
-         "status": "SCENARIO A ACTIVE"},
+         "status": "SCENARIO A ACTIVE", "payload": {"available": True}},
         {"horizon": "1w", "window_open_ms": 10, "version": 2,
-         "status": "SCENARIO B ACTIVE"},
+         "status": "SCENARIO B ACTIVE", "payload": {"available": True}},
     ]
 
     assert panels.select_active_horizon_plan(rows, "1w", 10)["version"] == 2
@@ -2766,10 +2920,23 @@ def test_horizon_overview_shows_previous_window_verdict_banner():
     assert "✗ MISSED" in rendered
     assert "Previous window" in rendered
     assert "98.42%" in rendered and "96.75%" in rendered and "99.12%" in rendered
-    assert "Realized range overshot" in rendered and "×1.10" in rendered
-    assert "Drift bias -0.020" in rendered
+    assert "Realized range overshot" in rendered
+    assert f"×{sim['effective_sigma_mult']:.2f}" in rendered
+    assert f"Drift bias {sim['drift_bias_adjustment']:+.3f}" in rendered
     sim["previous_window_verdict"]["met"] = True
     assert "✓ MET" in panels.qf_horizon_overview_html(sim)
+
+
+def test_horizon_overview_hides_previous_success_badge_during_open_window():
+    now_ms = 1_700_100_000_000
+    sim = qf_horizons.build_horizon("4h", _market(), now_ms)
+    sim["window_close_ms"] = now_ms + HOUR
+    sim["previous_window_verdict"] = {"met": True, "summary": "Prior window matched"}
+
+    rendered = panels.qf_horizon_overview_html(sim, now_ms=now_ms)
+
+    assert "Previous window" in rendered
+    assert "✓ MET" not in rendered and "✗ MISSED" not in rendered
 
 
 def test_horizon_chart_payload_keeps_projected_candles_future_only():
@@ -4336,6 +4503,82 @@ def test_drift_bias_waits_for_three_samples_before_shifting(monkeypatch):
         {"close": 106.0, "verdict": "MET"}, "graded")
     rectify(store, "4h", payload, outcome, "CLOSED", 4)
     assert store.qf_calibration_state("4h")["drift_bias_adjustment"] > 0.0
+    store.close()
+
+
+def test_exact_destination_miss_dampens_factor_and_drift_updates(monkeypatch):
+    from core import qf_audit_team
+    from core.qf_audit_team import rectify
+    from core.store import Store
+
+    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", True)
+    store = Store(":memory:")
+    store.put_qf_calibration_state(
+        "4h", {"Momentum": 1.0}, 1.0, 0.14, 1, "seed")
+    for index in range(3):
+        store.put_qf_selfaudit(
+            "horizon", "4h", index + 1, 0, index + 1,
+            {"close": 100.0, "verdict": "MISSED"}, "graded")
+
+    audit = rectify(
+        store, "4h",
+        {
+            "origin": 100.0, "projected_close": {"price": 100.0},
+            "projected_high": {"price": 110.0}, "projected_low": {"price": 90.0},
+            "factor_attribution": {"factors": {"Momentum": {"score": 0.8}}},
+        },
+        {
+            "close": 100.0, "actual_high": 101.0, "actual_low": 99.0,
+            "actual_direction": "BEARISH", "invalidation_held": True,
+            "exact_level_error_pct": 2.0,
+        },
+        "CLOSED", 5,
+    )
+
+    assert audit["root_cause"] == "exact_destination_miss"
+    assert audit["factor_multipliers"]["Momentum"] > 0.98
+    assert 0.07 < audit["drift_bias_adjustment"] < 0.08
+    store.close()
+
+
+def test_one_day_sigma_calibration_never_tightens_below_0_90():
+    from core.qf_selfaudit import get_calibrated_sigma_multiplier
+    from core.store import Store
+
+    store = Store(":memory:")
+    store.put_qf_calibration_state("1d", {}, 0.65, 0.0, 1, "legacy tight state")
+    for index in range(10):
+        store.put_qf_selfaudit(
+            "horizon", "1d", index + 1, 0, index + 1,
+            {"actual_high": 100.5, "actual_low": 99.5,
+             "projected_high": 150.0, "projected_low": 50.0,
+             "verdict": "MISSED"}, "graded")
+
+    calibration = get_calibrated_sigma_multiplier(store, "1d")
+
+    assert calibration["sigma_multiplier"] == 0.90
+    store.close()
+
+
+def test_active_horizon_exposes_htf_clamp_and_suppresses_positive_bias_for_bearish_parent():
+    from core.store import Store
+
+    market = _market()
+    store = Store(":memory:")
+    store.put_qf_calibration_state("1h", {}, 1.0, 0.15, 1, "positive drift")
+    sim = qf_horizons.build_horizon(
+        "1h", market, 1_700_100_000_000, store=store,
+        higher_tf_context={
+            "4h": {
+                "available": True, "directional_regime": "bearish",
+                "net_drift": -0.5,
+            },
+        },
+    )
+
+    assert sim["htf_clamp_weight"] == sim["higher_tf_drift_scale"]
+    assert sim["htf_clamp_weight"] is not None
+    assert sim["drift_bias_adjustment"] <= 0.0
     store.close()
 
 

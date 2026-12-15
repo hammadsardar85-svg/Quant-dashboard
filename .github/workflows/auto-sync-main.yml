@@ -1,0 +1,43 @@
+name: Sync main to upstream
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync-main:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out qaiserquant main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fast-forward upstream main
+        env:
+          UPSTREAM_SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+        run: |
+          if [ -z "$UPSTREAM_SYNC_TOKEN" ]; then
+            echo "::warning::UPSTREAM_SYNC_TOKEN is not configured; upstream main was not updated."
+            exit 0
+          fi
+
+          git remote add upstream https://github.com/maddymedia123-jpg/Quant-dashboard.git
+          git fetch upstream main
+          if ! git merge-base --is-ancestor refs/remotes/upstream/main HEAD; then
+            echo "::error::Upstream main is not an ancestor of qaiserquant main; refusing a non-fast-forward sync."
+            exit 1
+          fi
+
+          auth_header="$(printf 'x-access-token:%s' "$UPSTREAM_SYNC_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth_header"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth_header" \
+            push upstream HEAD:refs/heads/main

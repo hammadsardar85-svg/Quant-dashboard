@@ -1,14 +1,14 @@
 <!doctype html><html><head><meta charset="utf-8">
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
-<style>html,body{margin:0;padding:0;background:__PANEL__;font-family:Barlow,system-ui,sans-serif}#chart{width:100%;height:__HEIGHT__px}#legend{position:absolute;z-index:3;left:8px;top:8px;padding:5px 8px;border:1px solid rgba(128,128,128,.35);border-radius:4px;font:11px Barlow,system-ui,sans-serif;max-width:90%}#price-badges{position:absolute;z-index:3;top:0;right:0;width:124px;height:__HEIGHT__px;pointer-events:none;overflow:hidden}.price-badge{position:absolute;right:2px;box-sizing:border-box;max-width:122px;padding:2px 4px;border-left:2px solid;font:10px Barlow,system-ui,sans-serif;line-height:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:rgba(15,20,28,.92);transform:translateY(-50%)}#tooltip{position:absolute;z-index:4;display:none;pointer-events:none;padding:7px 9px;border:1px solid rgba(128,128,128,.45);border-radius:4px;background:rgba(15,20,28,.94);color:#fff;font:11px Barlow,system-ui,sans-serif;line-height:1.5;white-space:nowrap}</style>
-<script src="__LIB__"></script></head><body><div id="chart"></div>
-<div id="price-badges"></div>
-<div id="legend">Projected OHLC · active invalidation · projected high/low · exact destination</div>
+<style>html,body{margin:0;padding:0;background:__PANEL__;font-family:Barlow,system-ui,sans-serif}#chart-frame{position:relative;display:flex;width:100%;height:__HEIGHT__px;min-width:0}#chart{flex:1 1 0;min-width:0;height:__HEIGHT__px}#legend{position:absolute;z-index:3;left:8px;top:8px;padding:5px 8px;border:1px solid rgba(128,128,128,.35);border-radius:4px;font:11px Barlow,system-ui,sans-serif;max-width:90%}#price-badges{position:relative;z-index:3;flex:0 0 clamp(160px,36vw,220px);width:clamp(160px,36vw,220px);height:__HEIGHT__px;box-sizing:border-box;padding:0 2px;pointer-events:none;overflow:visible}.price-badge{position:absolute;left:2px;right:2px;box-sizing:border-box;min-height:20px;padding:3px 6px;border:1px solid;border-radius:999px;color:#0F172A;font:10px/13px Barlow,system-ui,sans-serif;white-space:nowrap;overflow:visible;text-align:center;transform:translateY(-50%);box-shadow:0 1px 3px rgba(15,23,42,.12)}#tooltip{position:absolute;z-index:4;display:none;pointer-events:none;padding:7px 9px;border:1px solid rgba(128,128,128,.45);border-radius:4px;background:rgba(15,20,28,.94);color:#fff;font:11px Barlow,system-ui,sans-serif;line-height:1.5;white-space:nowrap}@media(max-width:480px){#price-badges{flex-basis:160px;width:160px}.price-badge{font-size:8px;line-height:11px;padding:3px 4px}}</style>
+<script src="__LIB__"></script></head><body>
+<div id="chart-frame"><div id="chart"></div><div id="price-badges"></div></div>
+<div id="legend">Projected OHLC · active invalidation · projected high/low · low invalidation</div>
 <script>
 const P = __PAYLOAD__;
 (function(){
 // The pure-forecasting chart: candles to the "now" line, hollow projected horizon candles,
-// faint chop bands, and the levels as right-axis badges only. Nothing
+// and the active plan levels as right-side badges only. Nothing
 // is written over the candles.
 const T = P.theme, LW = LightweightCharts, el = document.getElementById('chart');
 const legend = document.getElementById('legend');
@@ -29,15 +29,15 @@ const rgba = (hex, a) => { const h = hex.replace('#', ''); const n = parseInt(h.
   return 'rgba(' + (n >> 16 & 255) + ',' + (n >> 8 & 255) + ',' + (n & 255) + ',' + a + ')'; };
 legend.style.background = rgba(T.panel, 0.92); legend.style.color = T.text; legend.style.borderColor = T.border;
 legend.textContent = P.projectedOnly
-  ? 'Projected OHLC · active invalidation · projected high/low · exact destination'
+  ? 'Projected OHLC · active invalidation · projected high/low · low invalidation'
   : 'Median path · shaded ±1σ (68%) · dashed ±2σ (95%)';
 const chart = LW.createChart(el, {
   width: el.clientWidth, height: __HEIGHT__,
   layout: { background: { type: 'solid', color: T.panel }, textColor: T.text, fontFamily: 'Barlow, system-ui, sans-serif', attributionLogo: false },
   grid: { vertLines: { visible: false }, horzLines: { color: T.grid } },
-  rightPriceScale: { borderColor: T.border, scaleMargins: { top: 0.08, bottom: 0.08 } },
+  rightPriceScale: { borderColor: T.border, minimumWidth: 86, scaleMargins: { top: 0.08, bottom: 0.08 } },
   timeScale: { borderColor: T.border, timeVisible: true, secondsVisible: false, rightOffset: 4,
-    barSpacing: 32, minBarSpacing: 28, tickMarkFormatter: tick },
+    barSpacing: 24, minBarSpacing: 4, tickMarkFormatter: tick },
   localization: { timeFormatter: full },
   crosshair: { mode: 0 }, handleScroll: { vertTouchDrag: false },
 });
@@ -177,8 +177,7 @@ P.lines.forEach(l => {
     lineStyle: l.style === 'solid' ? LW.LineStyle.Solid
       : l.style === 'dashed' ? LW.LineStyle.Dashed : LW.LineStyle.Dotted,
     axisLabelVisible: false });
-  if (['invalidation', 'invalidationB', 'high', 'low', 'range', 'projectedClose',
-       'exactTarget', 'reversalZone', 'scenarioBTarget', 'spot', 'primaryLiqMagnet']
+  if (['invalidation', 'high', 'low', 'lowInvalidation']
       .includes(l.kind) && lastT > P.origin) {
     const keep = chart.addSeries(LW.LineSeries, { color: 'rgba(0,0,0,0)', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
     keep.setData([{ time: P.origin, value: l.price }, { time: lastT, value: l.price }]);
@@ -244,40 +243,70 @@ class VLine {
   paneViews() { return this._views; }
 }
 if (real && !P.projectedOnly) real.attachPrimitive(new VLine(P.now, T.text, 'NOW'));
-chart.timeScale().fitContent();
+function fitAnchoredWindow() {
+  const from = Number(P.anchorOpen) || Number(P.origin) || 0;
+  const to = Number(P.anchorClose) || Number(P.windowClose) || lastT;
+  if (from > 0 && to > from) chart.timeScale().setVisibleRange({from, to});
+  else chart.timeScale().fitContent();
+}
+fitAnchoredWindow();
 const badgeContainer = document.getElementById('price-badges');
 function layoutPriceBadges() {
   if (!badgeSeries || !badgeContainer) return;
-  const height = el.clientHeight, top = 9, bottom = height - 9;
+  const height = el.clientHeight, edge = 8, minGap = 20;
   const items = (P.axisBadges || []).map(b => ({
     ...b, y: badgeSeries.priceToCoordinate(Number(b.price)),
   })).filter(b => Number.isFinite(b.y)).sort((a, b) => a.y - b.y);
   badgeContainer.replaceChildren();
   if (!items.length) return;
-  const gap = Math.min(20, (bottom - top) / Math.max(items.length - 1, 1));
-  const positions = items.map((item, index) => Math.max(item.y, top + index * gap));
-  const overflow = positions[positions.length - 1] - bottom;
-  if (overflow > 0) positions.forEach((value, index) => positions[index] = value - overflow);
-  for (let index = positions.length - 2; index >= 0; index--)
-    positions[index] = Math.min(positions[index], positions[index + 1] - gap);
-  const topShift = Math.max(0, top - positions[0]);
-  if (topShift) positions.forEach((value, index) => positions[index] = value + topShift);
-  items.forEach((item, index) => {
+  const badges = items.map(item => {
     const badge = document.createElement('div');
     badge.className = 'price-badge';
-    badge.style.top = positions[index] + 'px';
-    badge.style.color = item.color;
+    badge.style.top = item.y + 'px';
+    badge.style.color = '#0F172A';
     badge.style.borderColor = item.color;
-    badge.textContent = item.title + ' $' + Number(item.price).toLocaleString(undefined, {maximumFractionDigits: 2});
+    badge.style.backgroundColor = rgba(item.color, 0.14);
+    badge.textContent = item.title + ' $' + Number(item.price).toLocaleString(undefined, {maximumFractionDigits: 4});
     badgeContainer.appendChild(badge);
+    return {element: badge, y: item.y, height: badge.offsetHeight};
   });
+  const positions = badges.map(item => item.y);
+  for (let index = 1; index < badges.length; index++)
+    positions[index] = Math.max(
+      positions[index], positions[index - 1]
+      + (badges[index - 1].height + badges[index].height) / 2 + minGap);
+  const bottom = height - edge;
+  const overflow = positions[positions.length - 1] + badges[badges.length - 1].height / 2 - bottom;
+  if (overflow > 0) positions.forEach((value, index) => positions[index] = value - overflow);
+  for (let index = positions.length - 2; index >= 0; index--)
+    positions[index] = Math.min(
+      positions[index], positions[index + 1]
+      - (badges[index].height + badges[index + 1].height) / 2 - minGap);
+  const topShift = edge - (positions[0] - badges[0].height / 2);
+  if (topShift > 0) positions.forEach((value, index) => positions[index] = value + topShift);
+  badges.forEach((item, index) => { item.element.style.top = positions[index] + 'px'; });
+}
+if (P.markers && P.markers.length) {
+  const markerPoints = [...new Map(P.markers.map(marker => [
+    marker.time, {time: marker.time, value: marker.price}
+  ])).values()].sort((a, b) => a.time - b.time);
+  const markerSeries = chart.addSeries(LW.LineSeries, {
+    color: 'rgba(0,0,0,0)', lineWidth: 1, priceLineVisible: false,
+    lastValueVisible: false, crosshairMarkerVisible: false
+  });
+  markerSeries.setData(markerPoints);
+  const markers = P.markers.map(({price, ...marker}) => marker);
+  if (typeof LW.createSeriesMarkers === 'function')
+    LW.createSeriesMarkers(markerSeries, markers);
+  else if (typeof markerSeries.setMarkers === 'function')
+    markerSeries.setMarkers(markers);
 }
 chart.timeScale().subscribeVisibleLogicalRangeChange(layoutPriceBadges);
 new ResizeObserver(() => {
   chart.applyOptions({ width: el.clientWidth });
-  chart.timeScale().fitContent();
+  fitAnchoredWindow();
   layoutPriceBadges();
-}).observe(el);
+}).observe(document.getElementById('chart-frame'));
 layoutPriceBadges();
 })();
 </script></body></html>

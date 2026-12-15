@@ -24,10 +24,21 @@ def _li(items: list[str]) -> str:
     return "".join(f"<p class='ti-dash'>— {html.escape(str(i))}</p>" for i in items) if items else ""
 
 
-def _kv(label: str, value: str, cls: str = "") -> str:
+def _kv(label: str, value: str, cls: str = "", wrap: bool = False) -> str:
     """A labelled figure: small uppercase label over a condensed value. `value` is already escaped."""
-    return (f"<div class='ti-kv'><span class='ti-label'>{html.escape(label)}</span>"
-            f"<span class='ti-kv-v {cls}'>{value}</span></div>")
+    wrapping_style = (
+        " style='min-width:0;max-width:100%;box-sizing:border-box;"
+        "overflow-wrap:anywhere;word-break:break-word;'"
+        if wrap else ""
+    )
+    value_style = (
+        " style='display:block;min-width:0;max-width:100%;white-space:normal;"
+        "overflow-wrap:anywhere;word-break:break-word;'"
+        if wrap else ""
+    )
+    return (f"<div class='ti-kv'{wrapping_style}><span class='ti-label'>"
+            f"{html.escape(label)}</span><span class='ti-kv-v {cls}'{value_style}>"
+            f"{value}</span></div>")
 
 
 def _bar(pct, tone: str = "") -> str:
@@ -3174,7 +3185,8 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
         value = sim.get(key)
         return "—" if value is None else f"{float(value):.3f}"
 
-    body = "<div style='overflow-wrap: break-word; max-width: 100%;'>"
+    body = ("<div style='min-width:0;width:100%;max-width:100%;box-sizing:border-box;"
+            "overflow-wrap:anywhere;word-break:break-word;'>")
     if reanchoring:
         body += "<p class='muted'><strong>Re-anchoring...</strong> Showing levels recalculated from current spot for the remainder of this window.</p>"
     if sim.get("horizon") == "1M":
@@ -3217,8 +3229,9 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
             value = verdict.get(key)
             return f"{float(value):.2f}%" if value is not None else "—"
 
-        body += ("<div class='ti-qf-verdict' style='margin:0 0 10px;padding:8px 10px;"
-                 "border:1px solid currentColor;overflow-wrap:break-word;max-width:100%;'>"
+        body += ("<div class='ti-qf-verdict' style='display:block;margin:0 0 10px;padding:8px 10px;"
+                 "border:1px solid currentColor;min-width:0;width:100%;max-width:100%;"
+                 "box-sizing:border-box;overflow-wrap:anywhere;word-break:break-word;'>"
                  f"{badge}<strong>Previous window</strong> · "
                  f"{html.escape(str(verdict.get('summary') or 'Forecast window graded'))}"
                  f"<p class='muted'>High accuracy {accuracy_label('high_accuracy_pct')} · "
@@ -3232,14 +3245,22 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
         body += (f"<p class='muted'>Active calibration: sigma ×"
                  f"{float(sim.get('sigma_calibration_multiplier') or 1.0):.2f} · "
                  f"drift bias {float(sim.get('drift_bias_adjustment') or 0.0):+.3f}</p>")
-    body += (f"<p class='ti-wire-head'><strong>{html.escape(sim.get('horizon_label') or 'Horizon')}</strong> "
+    body += (f"<p class='ti-wire-head' style='display:flex;flex-wrap:wrap;align-items:flex-start;"
+            "gap:6px;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;'>"
+            f"<strong style='min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word;'>"
+            f"{html.escape(sim.get('horizon_label') or 'Horizon')}</strong> "
             f"{chip(structure_label, tone)}</p>"
             f"<p class='muted'>Correlated: {html.escape(correlation)}</p>"
-            + ("<div class='ti-wire-line'><strong>3-Line Plain-English Directive</strong><ol>" + "".join(
+            + ("<div class='ti-wire-line' style='min-width:0;width:100%;max-width:100%;"
+               "box-sizing:border-box;overflow-wrap:anywhere;word-break:break-word;'>"
+               "<strong>3-Line Plain-English Directive</strong><ol style='padding-left:1.4em;"
+              "margin-right:0;min-width:0;max-width:100%;box-sizing:border-box;"
+              "white-space:normal;overflow-wrap:anywhere;word-break:break-word;'>" + "".join(
                 f"<li>{html.escape(str(line).split(' · Correlated:', 1)[0].split('. ', 1)[-1])}</li>"
                 for line in directive
             ) + "</ol></div>" if directive else "")
-            + "<div class='ti-grid3'>"
+            + "<div class='ti-grid3' style='grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));"
+            "min-width:0;width:100%;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;'>"
             + (
                 _kv("Scenario B active destination",
                     money((active_view.get("target") or {}).get("price")), "up")
@@ -3248,15 +3269,18 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
                 + _kv("Scenario B invalidation", inv_text, "down")
                 if scenario_b_active else
                 _kv("Projected high", f"{money(hi.get('price'))} "
-                    f"<span class='muted'>{html.escape(at_label(hi.get('t_ms'), include_date) if hi.get('t_ms') else '—')}</span>")
+                    f"<span class='muted'>{html.escape(at_label(hi.get('t_ms'), include_date) if hi.get('t_ms') else '—')}</span>",
+                    wrap=True)
                 + _kv("Projected low", f"{money(lo.get('price'))} "
-                      f"<span class='muted'>{html.escape(at_label(lo.get('t_ms'), include_date) if lo.get('t_ms') else '—')}</span>")
+                      f"<span class='muted'>{html.escape(at_label(lo.get('t_ms'), include_date) if lo.get('t_ms') else '—')}</span>",
+                      wrap=True)
                 + _kv("Whole-horizon invalidation", inv_text, "down")
             )
             + "</div>"
             + f"<p class='muted'>Primary liquidity magnet{(' (dealer wall fallback)' if magnet_fallback and liquidity_magnet is not None else '')}: "
             f"{money(liquidity_magnet)}</p>")
-    body += ("<div class='ti-grid3'>"
+    body += ("<div class='ti-grid3' style='grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));"
+             "min-width:0;width:100%;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;'>"
              + _kv("Velocity tail Eᵥ", math_value("velocity_expansion_factor"))
              + _kv("HTF clamp w", math_value("htf_clamp_weight"))
              + _kv("Effective sigma μ", math_value("effective_sigma_mult"))
@@ -3642,7 +3666,8 @@ def qf_wire_html(plan: dict, status: str = "on track", trap: str | None = None, 
                      f"{money(plan['day_range'][1])} · next plan at {html.escape(at_label(plan['end_ms']))}</p>")
         return card_html("1-Day master overview", body, tone)
     ph, pl, inv = plan["projected_high"], plan["projected_low"], plan["invalidation"]
-    body += ("<div class='ti-grid3'>"
+    body += ("<div class='ti-grid3' style='grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));"
+             "min-width:0;width:100%;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;'>"
              + _kv("Predicted daily low", f"{money(pl['price'])} <span class='muted'>{html.escape(at_label(pl['t_ms']))}</span>")
              + _kv("Predicted daily high", f"{money(ph['price'])} <span class='muted'>{html.escape(at_label(ph['t_ms']))}</span>")
              + _kv("Whole-day invalidation", " / ".join(f"{side} {money(v)}" for side, v in inv.items()), "down")
@@ -3707,10 +3732,14 @@ def qf_timeline_html(plan: dict, now_ms: int, h1=None, horizon_sim: dict | None 
     if correlation:
         body += f"<p class='muted'>Correlated: {html.escape(str(correlation))}</p>"
     if directive:
-        body += "<div class='ti-wire-line'><strong>3-Line Plain-English Directive</strong><ol>" + "".join(
+        body += ("<div class='ti-wire-line' style='min-width:0;width:100%;max-width:100%;"
+                 "box-sizing:border-box;overflow-wrap:anywhere;word-break:break-word;'>"
+                 "<strong>3-Line Plain-English Directive</strong>"
+                 "<ol style='padding-left:1.4em;white-space:normal;overflow-wrap:anywhere;"
+                 "word-break:break-word;'>" + "".join(
             f"<li>{html.escape(str(line).split(' · Correlated:', 1)[0].split('. ', 1)[-1])}</li>"
             for line in directive
-        ) + "</ol></div>"
+        ) + "</ol></div>")
     for n in nodes:
         (_, ks), (_, ke) = _clock(n["start_ms"]), _clock(n["end_ms"])
         regime = str(n.get("window_direction") or plan.get("regime") or "neutral").upper()

@@ -1485,7 +1485,7 @@ def test_horizon_sequence_chart_overlays_and_correlation():
     assert all(candle["timePkt"].endswith(" PKT") for candle in payload["projectedCandles"])
     assert payload["lines"] == payload["boxes"] == payload["dealerLevels"] == []
     assert {badge["title"] for badge in payload["axisBadges"]} == {
-        "Exact Destination", "sigma1_up", "sigma1_dn", "sigma2_up", "sigma2_dn",
+        "Exact Destination", "+1σ", "−1σ", "+2σ", "−2σ",
     }
 
     bundle = qf_horizons.build_horizon_bundle(m, 1_700_100_000_000, _daily_plan())
@@ -2160,7 +2160,8 @@ def test_sparse_stored_plan_chart_keeps_levels_and_uses_only_finite_values():
     assert chart["candles"] == []
     assert chart["path"] == [
         {"time": now_ms // 1000, "value": 80_000.0},
-        {"time": (now_ms + HOUR) // 1000, "value": 78_000.0},
+        {"time": (now_ms + HOUR) // 1000, "value": 79_500.0},
+        {"time": close_ms // 1000, "value": 78_000.0},
     ]
     assert payload["anchorPrice"] == 80_000.0
     assert payload["windowClose"] == close_ms // 1000
@@ -2804,7 +2805,7 @@ def test_secondary_chart_payload_is_only_median_and_two_sigma_envelopes():
     assert payload["band997High"] and payload["band997Low"]
     assert payload["lines"] == payload["boxes"] == payload["dealerLevels"] == []
     assert {badge["title"] for badge in payload["axisBadges"]} == {
-        "Exact Destination", "sigma1_up", "sigma1_dn", "sigma2_up", "sigma2_dn",
+        "Exact Destination", "+1σ", "−1σ", "+2σ", "−2σ",
     }
     active_line_traces = 1 + sum(bool(payload[key]) for key in (
         "bandHigh", "bandLow", "band95High", "band95Low"))
@@ -2831,7 +2832,8 @@ def test_projected_candle_chart_has_only_four_labeled_plan_lines():
     }]
     sim = {
         "available": True, "horizon": "4h", "origin": 100.0, "current_spot": 101.0,
-        "created_ms": opened, "projected_candles": candles,
+        "created_ms": opened, "window_open_ms": opened,
+        "window_close_ms": opened + 4 * HOUR, "projected_candles": candles,
         "projected_high": {"price": 106.0, "t_ms": opened + HOUR // 2},
         "projected_low": {"price": 92.0, "t_ms": opened + 4 * HOUR // 3},
         "projected_close": {"price": 95.0, "t_ms": opened + 2 * HOUR},
@@ -2858,21 +2860,26 @@ def test_projected_candle_chart_has_only_four_labeled_plan_lines():
     lines = {line["kind"]: line for line in payload["lines"]}
     badges = {(badge["title"], badge["price"]) for badge in payload["axisBadges"]}
 
-    assert {"invalidation", "high", "low", "exactTarget", "reversalZone"} <= set(lines)
-    assert len(payload["lines"]) == len(badges) == 6
-    assert lines["exactTarget"]["price"] == 95.0
+    assert set(lines) == {"invalidation", "high", "low", "lowInvalidation"}
+    assert len(payload["lines"]) == len(badges) == 4
+    assert lines["invalidation"]["price"] == 110.0
+    assert lines["lowInvalidation"]["price"] == 92.0
     labels = [title for title, _ in badges]
-    assert any(label.startswith("Invalidation A") for label in labels)
-    for label in ("Projected High", "Projected Low", "Exact Target"):
-        stamp = next(value.split(" · ", 1)[1] for value in labels
-                     if value.startswith(label + " · "))
-        assert stamp.endswith(" PKT")
-    assert "Short Reversal Zone low" in labels
-    assert "Short Reversal Zone high" in labels
+    assert set(labels) == {
+        "Invalidation", "Projected High", "Projected Low",
+        "Projected Low Invalidation",
+    }
+    assert {marker["text"].split(" $", 1)[0] for marker in payload["markers"]} == {
+        "Projected High", "Projected Low",
+    }
+    assert all(marker["text"].endswith(" PKT") for marker in payload["markers"])
     assert payload["projectedOnly"] is True
     assert len(payload["projectedCandles"]) == 2
-    assert len(payload["boxes"]) == 1 and payload["dealerLevels"] == []
+    assert payload["boxes"] == payload["dealerLevels"] == []
     assert "layoutPriceBadges" in html and "axisLabelVisible: false" in html
+    assert "minimumWidth: 86" in html and "ellipsis" not in html
+    assert "setVisibleRange({from, to})" in html and "minGap = 20" in html
+    assert "color:#0F172A" in html and "rgba(item.color, 0.14)" in html
 
     sim["plan_status"] = "SCENARIO B ACTIVE"
     sim["invalidation_b"] = {"above": 112.0}
@@ -2881,7 +2888,18 @@ def test_projected_candle_chart_has_only_four_labeled_plan_lines():
     scenario_b_payload = json.loads(
         scenario_b_html.split("const P = ", 1)[1].split(";", 1)[0])
     assert next(line for line in scenario_b_payload["lines"]
-                if line["kind"] == "invalidationB")["price"] == 112.0
+                if line["kind"] == "invalidation")["price"] == 112.0
+    assert len(scenario_b_payload["lines"]) == 4
+    assert all("Invalidation B" not in value for value in (
+        line["title"] for line in scenario_b_payload["lines"]))
+
+    sim["trade_zones"]["long_zone"] = {
+        "low": 88.0, "high": 92.0, "invalidation": 89.0,
+    }
+    zone_html = build_qf_projected_candles_chart_html(sim, None, now_ms=opened)
+    zone_payload = json.loads(zone_html.split("const P = ", 1)[1].split(";", 1)[0])
+    assert next(line for line in zone_payload["lines"]
+                if line["kind"] == "lowInvalidation")["price"] == 89.0
 
 
 def test_projected_candle_chart_excludes_previous_window_annotations():
@@ -2939,7 +2957,7 @@ def test_horizon_overview_hides_previous_success_badge_during_open_window():
     assert "✓ MET" not in rendered and "✗ MISSED" not in rendered
 
 
-def test_horizon_chart_payload_keeps_projected_candles_future_only():
+def test_horizon_chart_payload_keeps_the_entire_anchored_projection_window():
     from ui.charts import build_qf_projected_candles_chart_html
 
     m = _market()
@@ -2952,8 +2970,17 @@ def test_horizon_chart_payload_keeps_projected_candles_future_only():
     assert payload["bandHigh"] and payload["bandLow"]
     assert payload["band95High"] and payload["band95Low"]
     assert payload["band997High"] and payload["band997Low"]
-    assert all(int(candle["time"]) * 1000 > now
+    opened, closed = sim["window_open_ms"], sim["window_close_ms"]
+    assert payload["anchorOpen"] == opened // 1000
+    assert payload["anchorClose"] == closed // 1000
+    assert all(opened <= int(candle["time"]) * 1000 <= closed
                for candle in payload["projectedCandles"])
+    expected_times = [
+        int(candle.get("timestamp_ms") or candle.get("t_ms")) // 1000
+        for candle in sim["projected_candles"]
+        if opened <= int(candle.get("timestamp_ms") or candle.get("t_ms")) <= closed
+    ]
+    assert [candle["time"] for candle in payload["projectedCandles"]] == expected_times
     band_high = {point["time"]: point["value"] for point in payload["bandHigh"]}
     band_low = {point["time"]: point["value"] for point in payload["bandLow"]}
     for candle in payload["projectedCandles"]:
@@ -2965,6 +2992,31 @@ def test_horizon_chart_payload_keeps_projected_candles_future_only():
     assert '"projectedOnly":true' in build_qf_projected_candles_chart_html(
         sim, m.spot.frames["1h"], now_ms=now)
     assert not payload["projectedOnly"]
+
+
+def test_horizon_summary_cards_wrap_without_horizontal_clipping():
+    now = 1_700_100_000_000
+    sim = qf_horizons.build_horizon("4h", _market(), now)
+    sim["previous_window_verdict"] = {
+        "met": False,
+        "summary": "A long previous-window summary with an exceptionally-long-label-that-must-wrap",
+        "root_cause": "A similarly long attribution explanation that must stay within the card",
+        "high_accuracy_pct": 12.34,
+        "low_accuracy_pct": 56.78,
+        "close_accuracy_pct": 90.12,
+        "calibration": {"sigma_multiplier": 1.0, "drift_bias_adjustment": 0.0},
+    }
+
+    rendered = panels.qf_horizon_overview_html(sim, now_ms=now)
+
+    assert "Previous window" in rendered
+    assert "4-Hour" in rendered or "4H" in rendered
+    assert "3-Line Plain-English Directive" in rendered
+    assert "Projected high" in rendered and "Projected low" in rendered
+    assert "min-width:0" in rendered
+    assert "overflow-wrap:anywhere" in rendered
+    assert "display:flex;flex-wrap:wrap" in rendered
+    assert "grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))" in rendered
 
 
 def test_store_creates_qf_logbooks_and_marks_daily_plan_graded():
@@ -3016,7 +3068,12 @@ def test_one_hour_bullish_close_and_invalidation_are_directionally_consistent(mo
 
 
 def test_all_horizon_payloads_are_json_safe_and_breakdowns_complete():
+    from ui.charts import build_qf_projected_candles_chart_html
+
     m = _market()
+    chart_frames = {
+        "1h": "15m", "4h": "1h", "1d": "4h", "1w": "1d", "1M": "1d",
+    }
     for horizon in ("1h", "4h", "1d", "1w", "1M"):
         sim = qf_horizons.build_horizon(
             horizon, m, 1_700_100_000_000, _daily_plan() if horizon == "1d" else None)
@@ -3024,6 +3081,28 @@ def test_all_horizon_payloads_are_json_safe_and_breakdowns_complete():
         assert not sim.get("delegated")
         assert len(sim["three_line_directive"]) == 3
         json.dumps(sim, allow_nan=False)
+        frame = m.spot.frames[chart_frames[horizon]]
+        chart = qf_horizon_chart_payload(sim, frame, now_ms=1_700_100_000_000)
+        assert chart["anchorOpen"] == sim["window_open_ms"] // 1000
+        assert chart["anchorClose"] == sim["window_close_ms"] // 1000
+        expected_candles = [
+            candle for candle in sim["projected_candles"]
+            if sim["window_open_ms"] <= int(
+                candle.get("timestamp_ms") or candle.get("t_ms")
+            ) <= sim["window_close_ms"]
+        ]
+        assert [candle["time"] for candle in chart["projectedCandles"]] == [
+            int(candle.get("timestamp_ms") or candle.get("t_ms")) // 1000
+            for candle in expected_candles
+        ]
+        chart_html = build_qf_projected_candles_chart_html(
+            sim, frame, now_ms=1_700_100_000_000)
+        assert "Projected High" in chart_html
+        assert "Projected Low" in chart_html
+        assert "Exact Target / Close" not in chart_html
+        assert "PKT" in chart_html
+        if not str(sim.get("plan_status") or "").upper().startswith("SCENARIO B"):
+            assert "Invalidation B" not in chart_html
     cycle = {}
     cycle["self"] = cycle
     json.dumps(qf_horizons.json_safe_copy(cycle), allow_nan=False)

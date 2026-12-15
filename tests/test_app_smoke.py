@@ -606,6 +606,14 @@ def test_scenario_b_target_hit_propagates_status_outcome_and_display(app, monkey
     monkeypatch.setattr(qf_horizons, "has_perp_market_data", lambda _market: True)
     monkeypatch.setattr(charts, "render_qf_projected_candles_chart", lambda sim, *_args, **_kwargs: rendered.append(sim))
     monkeypatch.setattr(charts, "render_qf_horizon_chart", lambda sim, *_args, **_kwargs: rendered.append(sim))
+    captured_contexts = []
+    real_apply_active_scenario = qf_horizons.apply_active_scenario
+
+    def _spy_apply_active_scenario(sim, status, higher_tf_context=None, **kwargs):
+        captured_contexts.append(higher_tf_context)
+        return real_apply_active_scenario(sim, status, higher_tf_context=higher_tf_context, **kwargs)
+
+    monkeypatch.setattr(qf_horizons, "apply_active_scenario", _spy_apply_active_scenario)
 
     at = visit(app, "qf")
 
@@ -618,6 +626,11 @@ def test_scenario_b_target_hit_propagates_status_outcome_and_display(app, monkey
     assert all(sim["active_scenario_view"]["expected_close"] == 49_850.0 for sim in rendered)
     assert all(sim["active_scenario_view"]["invalidation"] == {"below": 46_500.0} for sim in rendered)
     assert all(sim["decision_card"]["overall_bias"] == "Bullish" for sim in rendered)
+    assert captured_contexts, "Expected apply_active_scenario to run for Scenario B"
+    ctx = captured_contexts[-1]
+    assert isinstance(ctx, dict) and "1d" in ctx
+    assert ctx["1d"]["horizon"] == "1d"
+    assert ctx["1d"]["origin"] == 47_580.1
 
 
 def test_quant_forecast_query_failure_renders_error_without_halt(app, monkeypatch):

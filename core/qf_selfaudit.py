@@ -988,7 +988,7 @@ def _historical_calibration(store, horizon: str) -> dict[str, Any]:
     for sample_count, ratio in enumerate(reversed(ratios), start=1):
         sigma_multiplier = 0.90 * sigma_multiplier + 0.10 * ratio
         sigma_multiplier = clamp_calibration(
-            sigma_multiplier, _sigma_sample_floor(sample_count), SIGMA_MAX)
+            sigma_multiplier, _sigma_sample_floor(sample_count, horizon), SIGMA_MAX)
     drift_bias_adjustment = 0.0
     if len(drift_errors) >= 3:
         signs = [1 if error > 0 else -1 for error in drift_errors if error != 0]
@@ -1006,9 +1006,10 @@ def _historical_calibration(store, horizon: str) -> dict[str, Any]:
     }
 
 
-def _sigma_sample_floor(samples: int) -> float:
+def _sigma_sample_floor(samples: int, horizon: str | None = None) -> float:
     confidence = min(max(int(samples), 0), 10) / 10.0
-    return 1.0 - (1.0 - SIGMA_MIN) * confidence
+    floor = 1.0 - (1.0 - SIGMA_MIN) * confidence
+    return max(floor, 0.90 if horizon == "1d" else SIGMA_MIN)
 
 
 def recompute_qf_calibration_state(store, now_ms: int | None = None) -> dict[str, dict]:
@@ -1031,7 +1032,8 @@ def recompute_qf_calibration_state(store, now_ms: int | None = None) -> dict[str
         except (TypeError, ValueError):
             prior_velocity = VELOCITY_ELASTICITY_DEFAULT
         sigma_multiplier = clamp_calibration(
-            history["sigma_multiplier"], SIGMA_MIN, SIGMA_MAX)
+            history["sigma_multiplier"], _sigma_sample_floor(
+                history["samples"], horizon), SIGMA_MAX)
         drift_bias_adjustment = history["drift_bias_adjustment"]
         velocity_elasticity = clamp_calibration(
             prior_velocity,
@@ -1076,7 +1078,7 @@ def get_calibrated_sigma_multiplier(store, horizon: str) -> dict[str, Any]:
     if state:
         sigma_multiplier = clamp_calibration(
             state.get("sigma_multiplier", 1.0),
-            _sigma_sample_floor(history["samples"]), SIGMA_MAX)
+            _sigma_sample_floor(history["samples"], horizon), SIGMA_MAX)
         drift_bias_adjustment = clamp_calibration(
             state.get("drift_bias_adjustment", 0.0), DRIFT_MIN, DRIFT_MAX)
     try:
@@ -1088,7 +1090,8 @@ def get_calibrated_sigma_multiplier(store, horizon: str) -> dict[str, Any]:
         velocity_elasticity, VELOCITY_ELASTICITY_MIN, VELOCITY_ELASTICITY_MAX)
     return {
         "sigma_multiplier": round(clamp_calibration(
-            sigma_multiplier, SIGMA_MIN, SIGMA_MAX), 4),
+            sigma_multiplier, _sigma_sample_floor(history["samples"], horizon),
+            SIGMA_MAX), 4),
         "drift_bias_adjustment": round(clamp_calibration(
             drift_bias_adjustment, DRIFT_MIN, DRIFT_MAX), 4),
         "samples": history["samples"],
@@ -1166,10 +1169,22 @@ def effective_sigma_calibration(store, horizon: str, market, now_ms: int,
     }
 
 
-def horizon_audit(store, horizon: str, frames: dict) -> dict:
+def horizon_audit(store, horizon: str, frames: dict, now_ms: int | None = None,
+                  simulation: dict | None = None) -> dict:
     """Latest closed-window summary and plain mistake review for one horizon."""
     rows = store.qf_horizon_plans(horizon=horizon, limit=50)
-    scored = [row for row in rows if row.get("scored_ms") is not None and row.get("outcome")]
+    from core import qf_horizons
+
+    audit_now_ms = int(
+        now_ms if now_ms is not None else time.time_ns() // 1_000_000)
+    _, active_window_close = qf_horizons.window_bounds(horizon, audit_now_ms)
+    active_window_in_progress = audit_now_ms < active_window_close
+    scored = [
+        row for row in rows
+        if row.get("scored_ms") is not None and row.get("outcome")
+        and int(row.get("window_close_ms") or 0) <= audit_now_ms
+        and (row.get("outcome") or {}).get("graded") is not False
+    ]
     history = store.qf_selfaudits(horizon=horizon, limit=1000)
     logbook = history[:10]
     historical_post_mortems = len(history)
@@ -1184,7 +1199,9 @@ def horizon_audit(store, horizon: str, frames: dict) -> dict:
     double_failures = len(double_windows)
     if not scored:
         calibration = get_calibrated_sigma_multiplier(store, horizon)
-        return {"horizon": horizon, "windows": 0, "direction_hit": 0,
+        result = {"horizon": horizon, "windows": 0, "graded_windows": 0,
+                "active_window_in_progress": active_window_in_progress,
+                "direction_hit": 0,
                 "invalidation_held": 0, "high_hit": 0, "low_hit": 0,
                 "scenario_a_hits": 0, "scenario_b_recoveries": 0,
                 "double_failures": double_failures,
@@ -1196,8 +1213,17 @@ def horizon_audit(store, horizon: str, frames: dict) -> dict:
                 "velocity_elasticity": calibration["velocity_elasticity"],
                 "velocity_expansion_factor": None, "htf_clamp_weight": None,
                 "effective_sigma_mult": None}
+        if simulation:
+            for key in ("drift_bias_adjustment", "htf_clamp_weight",
+                        "effective_sigma_mult", "velocity_expansion_factor",
+                        "velocity_elasticity"):
+                if simulation.get(key) is not None:
+                    result[key] = simulation[key]
+        return result
     keys = ("direction_hit", "invalidation_held", "high_hit", "low_hit", "volatility_tier_hit")
-    out = {"horizon": horizon, "windows": len(scored)}
+    out = {"horizon": horizon, "windows": len(scored),
+           "graded_windows": len(scored),
+           "active_window_in_progress": active_window_in_progress}
     out["historical_post_mortems"] = historical_post_mortems
     out.update({key: sum(1 for row in scored if row["outcome"].get(key)) for key in keys})
     out["scenario_a_hits"] = sum(
@@ -1228,6 +1254,12 @@ def horizon_audit(store, horizon: str, frames: dict) -> dict:
     out["velocity_expansion_factor"] = latest.get("velocity_expansion_factor")
     out["htf_clamp_weight"] = latest.get("htf_clamp_weight")
     out["effective_sigma_mult"] = latest.get("effective_sigma_mult")
+    if simulation:
+        for key in ("drift_bias_adjustment", "htf_clamp_weight",
+                    "effective_sigma_mult", "velocity_expansion_factor",
+                    "velocity_elasticity"):
+            if simulation.get(key) is not None:
+                out[key] = simulation[key]
     return out
 
 

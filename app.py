@@ -135,7 +135,10 @@ def _export_turso() -> None:
     """Export resolved credentials for core.store and worker-compatible entry points."""
     for key, value in _turso_secrets().items():
         os.environ.setdefault(key, value)
-    _sync_turso_secrets_file()
+    try:
+        _sync_turso_secrets_file()
+    except OSError:
+        pass
 
 
 @st.cache_resource(show_spinner=False)

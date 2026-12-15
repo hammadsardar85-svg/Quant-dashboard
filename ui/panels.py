@@ -1234,21 +1234,63 @@ def _parse_ledger_json(text):
 def select_active_horizon_plan(rows: list[dict], horizon: str,
                                window_open_ms: int,
                                now_ms: int | None = None) -> dict | None:
-    candidates = [
+    valid_rows = [
         row for row in rows
         if row.get("horizon") == horizon
-        and int(row.get("window_open_ms") or 0) == int(window_open_ms)
         and str(row.get("status") or "").upper() != "SUPERSEDED"
-        and (row.get("payload") or {}).get("available") is not False
+        and qf_plan_payload_displayable(row.get("payload") or {})
+    ]
+    candidates = [
+        row for row in valid_rows
+        if int(row.get("window_open_ms") or 0) == int(window_open_ms)
         and (now_ms is None or (
             int(row.get("window_open_ms") or 0) <= int(now_ms)
             < int(row.get("window_close_ms") or 0)))
     ]
+    if candidates:
+        return max(
+            candidates,
+            key=lambda row: (int(row.get("version") or 0), int(row.get("id") or 0)),
+        )
     return max(
-        candidates,
-        key=lambda row: (int(row.get("version") or 0), int(row.get("id") or 0)),
+        valid_rows,
+        key=lambda row: (
+            int(row.get("window_open_ms") or 0),
+            int(row.get("version") or 0),
+            int(row.get("id") or 0),
+        ),
         default=None,
     )
+
+
+def qf_plan_payload_displayable(payload: dict | None) -> bool:
+    """Allow older stored payloads without an `available` flag when they contain real plan data."""
+    if not isinstance(payload, dict) or payload.get("available") is False:
+        return False
+    if payload.get("available") is True:
+        return True
+
+    def has_price(value) -> bool:
+        if isinstance(value, dict):
+            value = value.get("price")
+        try:
+            price = float(value)
+        except (TypeError, ValueError):
+            return False
+        return math.isfinite(price) and price > 0
+
+    for key in ("origin", "exact_target_price", "projected_high", "projected_low",
+                "projected_close"):
+        if has_price(payload.get(key)):
+            return True
+    active_view = payload.get("active_scenario_view")
+    active_view = active_view if isinstance(active_view, dict) else {}
+    active_target = active_view.get("target")
+    if isinstance(active_target, dict) and has_price(active_target.get("price")):
+        return True
+    if payload.get("trajectory") or payload.get("projected_candles"):
+        return True
+    return False
 
 
 HEAD_WORDS = {"ENGINEERED_TRAP": "engineered", "GENUINE_MOVE": "genuine move", "UNCLEAR": "unclear"}

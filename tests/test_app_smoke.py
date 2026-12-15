@@ -134,6 +134,12 @@ def test_quant_forecast_page_never_mutates_plan_ledgers(app, monkeypatch):
     assert not qf_page.exception, [e.value for e in qf_page.exception]
 
 
+def test_turso_secrets_template_is_tracked_and_local_secrets_are_ignored():
+    root = pathlib.Path(APP).resolve().parent
+    assert (root / ".streamlit" / "secrets.toml.example").is_file()
+    assert ".streamlit/secrets.toml" in (root / ".gitignore").read_text(encoding="utf-8")
+
+
 def test_quant_forecast_view_reads_only_current_turso_horizon_rows():
     source = pathlib.Path(APP).read_text(encoding="utf-8")
     qf_view = source.split("# ---------- Quant Forecast:", 1)[1].split(
@@ -148,6 +154,8 @@ def test_quant_forecast_view_reads_only_current_turso_horizon_rows():
     assert "load_daily_plan_window" not in qf_view
     assert "qf.align_plan_to_horizon" not in qf_view
     assert "cache_data" not in qf_view
+    assert "Backend: Turso" in source
+    assert "render_papu_screen(m, now_ms, qf_store=store)" in source
 
 
 def test_only_the_open_screen_renders(app):

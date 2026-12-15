@@ -12,14 +12,14 @@ import datetime as dt
 import json
 import time
 
-from core import accuracy, qf_alerts, qf_payload, qf_selfaudit, qf_weekly
+from core import accuracy, qf_alerts, qf_horizons, qf_payload, qf_selfaudit, qf_weekly
 from core.anchors import horizon_ms_for
 from core.config import CATEGORIES
 from core.quant_forecast import DAY_MS, day_start
 
 READS = frozenset({"qf_plans", "qf_week", "market_alerts_keyed", "market_alerts_recent", "book_report", "get_anchor",
                    "anchor_log", "calls", "reports", "report_body", "traps", "trades", "trade_events", "live_anchors",
-                   "get_live_anchor", "side_notes", "recon_scores", "qf_horizon_plans"})
+                   "get_live_anchor", "side_notes", "recon_scores", "qf_horizon_plans", "qf_horizon_plan"})
 HORIZONS = ("1h", "4h", "1d", "1w", "1M")
 HORIZON_BRIEF = ("origin", "range_68", "range_95", "invalidation", "volatility_tier", "squeeze_state", "market_structure",
                  "directional_regime", "net_drift", "higher_tf_alignment", "cross_horizon_correlation", "three_line_directive",
@@ -128,6 +128,19 @@ def todays_plan(store, day_utc: str | None = None, now_ms: int | None = None) ->
                              store.book_report(now_ms=now),
                              week=week["payload"] if week else None, self_audit=qf_selfaudit.latest(store, now))
     out["available"] = True
+    horizon_row = store.qf_horizon_plan("1d", day)
+    if horizon_row is not None:
+        horizon_payload = horizon_row.get("payload") or {}
+        out["horizon_1d"] = {
+            "status": horizon_row.get("status") or "SCENARIO A ACTIVE",
+            "trade_zones": qf_horizons.json_safe_copy(horizon_payload.get("trade_zones") or {}),
+            "invalidation": qf_horizons.json_safe_copy(
+                horizon_payload.get("invalidation_a") or horizon_payload.get("invalidation") or {}),
+            "active_scenario_view": qf_horizons.json_safe_copy(
+                horizon_payload.get("active_scenario_view") or {}),
+            "window_open_utc": _iso(horizon_row.get("window_open_ms")),
+            "window_close_utc": _iso(horizon_row.get("window_close_ms")),
+        }
     out["store"] = {"day_utc": _iso(day), "served_from": _row_summary(row),
                     "plans_this_day": [_row_summary(r) for r in rows]}
     return _clean(out)

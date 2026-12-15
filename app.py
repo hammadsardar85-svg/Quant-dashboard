@@ -16,6 +16,7 @@ import types
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
+from streamlit.errors import StreamlitSecretNotFoundError
 
 
 def _drop_stale_modules() -> None:
@@ -67,7 +68,7 @@ from core.indicators import desk_derivs
 from core.indicators.category import analyze_category
 from core.indicators.early_warning import early_warnings
 from core.indicators.forecast import desk_forecast
-from core.store import TURSO_KEYS, Store, find_turso
+from core.store import TURSO_KEYS, Store, resolve_turso_settings
 from core.indicators.trade_map import map_trade
 from ui import panels
 from core.trades import fmt_when
@@ -94,18 +95,47 @@ def _context():
 STORE_VERSION = 11   # bump whenever core.store gains tables or methods, or changes how it matches rows
 
 
-def _turso_secrets() -> dict[str, str]:
-    """The Turso settings from Streamlit's secrets, wherever they were pasted (core.store.find_turso)."""
+def _streamlit_secrets() -> dict:
     try:
-        return find_turso(dict(st.secrets))
-    except Exception:  # noqa: BLE001 - no secrets file
+        return dict(st.secrets)
+    except (StreamlitSecretNotFoundError, FileNotFoundError):
+        return {}
+    except Exception:  # noqa: BLE001 - secrets are optional and a malformed file must not blank the app
         return {}
 
 
+def _turso_secrets() -> dict[str, str]:
+    """Resolve shared Turso settings across process env, .env and Streamlit secrets."""
+    settings = resolve_turso_settings(_streamlit_secrets())
+    if settings is None:
+        return {}
+    return dict(zip(TURSO_KEYS, settings))
+
+
+def _sync_turso_secrets_file() -> None:
+    """Mirror Codespaces env credentials into the gitignored local Streamlit secrets file."""
+    if not all(os.environ.get(key, "").strip() for key in TURSO_KEYS):
+        return
+    path = pathlib.Path(__file__).resolve().parent / ".streamlit" / "secrets.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    lines = text.splitlines()
+    for key in TURSO_KEYS:
+        value = json.dumps(os.environ[key].strip())
+        pattern = f"{key} ="
+        matches = [index for index, line in enumerate(lines) if line.strip().startswith(pattern)]
+        if matches:
+            lines[matches[0]] = f"{key} = {value}"
+        else:
+            lines.append(f"{key} = {value}")
+    path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+
+
 def _export_turso() -> None:
-    """core.store reads Turso's settings from the environment, as the worker gets them from its .env."""
-    for k, v in _turso_secrets().items():
-        os.environ.setdefault(k, v)
+    """Export resolved credentials for core.store and worker-compatible entry points."""
+    for key, value in _turso_secrets().items():
+        os.environ.setdefault(key, value)
+    _sync_turso_secrets_file()
 
 
 @st.cache_resource(show_spinner=False)
@@ -431,9 +461,11 @@ if not (m.spot.last or analyses) and store.traps(status="active", limit=1):
 
 st.sidebar.markdown(f"<span class='ti-chip'>ledger: {store.path}</span>", unsafe_allow_html=True)
 if store.backend == "turso":
+    st.sidebar.markdown("<span class='ti-chip'>Backend: Turso</span>", unsafe_allow_html=True)
     st.sidebar.caption("Anchors, accuracy and alerts are shared with the 24/7 worker in Turso.")
 else:
     _seen = _turso_secrets()
+    st.sidebar.markdown("<span class='ti-chip'>Backend: SQLite fallback</span>", unsafe_allow_html=True)
     st.sidebar.caption(
         "Anchors and accuracy persist in a local SQLite file, which resets on every deploy. Turso: "
         + html.escape(str(getattr(store, "turso_note", "") or "not configured")) + ". Secrets seen: "
@@ -1531,7 +1563,7 @@ if screen == "qf":
 # ---------- phone footer: the feed list, which lives in the folded-away sidebar on a desktop ----------
 if screen == "papu":
     from papu.panel import render_papu_screen
-    render_papu_screen(m, now_ms)
+    render_papu_screen(m, now_ms, qf_store=store)
 
 with st.container(key="ti_mobile_foot"):
     panels.render(panels.data_status_html(m))

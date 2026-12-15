@@ -342,6 +342,7 @@ def test_primary_targets_keep_directional_price_and_time_paired():
     assert sim["primary_target_price"] == 88.0
     assert sim["primary_target"]["price"] == 88.0
     assert sim["primary_target"]["t_ms"] == 100
+    assert sim["primary_target"]["time_pkt"] == "05:00 PKT"
 
 
 def test_monthly_master_sign_and_factor_attribution_are_synchronized():
@@ -2203,6 +2204,7 @@ def test_closed_window_grading_records_quantified_scenario_b_hit():
         {"1h": frame})
 
     assert outcome["invalidation_a_breached"] is True
+    assert outcome["scenario_a_hit"] is False
     assert outcome["scenario_b_target"] == 47000.0
     assert outcome["scenario_b_hit"] is True
 
@@ -2799,6 +2801,18 @@ def test_persist_and_grade_closes_due_daily_rows(monkeypatch):
     store.close()
 
 
+def test_one_hour_bullish_close_and_invalidation_are_directionally_consistent(monkeypatch):
+    monkeypatch.setattr(qf_horizons, "_direction_from_drift", lambda _drift: "bullish")
+    sim = qf_horizons.build_horizon("1h", _market(), 1_700_100_000_000)
+
+    assert sim["directional_regime"] == "bullish"
+    assert sim["projected_close"]["price"] >= sim["origin"]
+    assert sim["invalidation_a"]["below"] <= sim["origin"] - max(
+        sim["origin"] * 0.0025,
+        2.5 * sim["expected_step_sigma"] * sim["origin"],
+    )
+
+
 def test_all_horizon_payloads_are_json_safe_and_breakdowns_complete():
     m = _market()
     for horizon in ("1h", "4h", "1d", "1w", "1M"):
@@ -3335,7 +3349,7 @@ def test_target_hit_with_held_invalidation_is_a_scenario_a_win():
     })
     payload = {
         "origin": 100.0, "directional_regime": "bullish",
-        "projected_high": {"price": 110.0}, "projected_low": {"price": 90.0},
+        "projected_high": {"price": 105.0}, "projected_low": {"price": 90.0},
         "exact_target_price": 105.0, "projected_close": {"price": 104.0},
         "invalidation": {"below": 95.0},
     }
@@ -3353,6 +3367,35 @@ def test_target_hit_with_held_invalidation_is_a_scenario_a_win():
     assert outcome["call_hit"] is True
     assert outcome["scenario_a_hit"] is True
     assert outcome["status"] == "SCENARIO A TARGET HIT"
+
+
+def test_exact_target_touch_without_structural_completion_is_not_scenario_a_hit():
+    from core.qf_selfaudit import grade_horizon_forecast
+
+    opened, closed = 10 * HOUR, 14 * HOUR
+    frame = pd.DataFrame({
+        "timestamp": [opened + index * HOUR for index in range(4)],
+        "open": [100.0, 101.0, 103.0, 104.0],
+        "high": [102.0, 104.0, 106.0, 105.0],
+        "low": [99.0, 98.0, 97.0, 96.0],
+        "close": [101.0, 103.0, 104.0, 104.0],
+    })
+    payload = {
+        "origin": 100.0, "directional_regime": "bullish",
+        "projected_high": {"price": 110.0}, "projected_low": {"price": 90.0},
+        "exact_target_price": 105.0, "projected_close": {"price": 104.0},
+        "invalidation": {"below": 95.0},
+    }
+
+    outcome = grade_horizon_forecast({
+        "horizon": "4h", "window_open_ms": opened,
+        "window_close_ms": closed, "payload": payload,
+    }, {"1h": frame})
+
+    assert outcome["exact_target_touched"] is True
+    assert outcome["target_hit"] is False
+    assert outcome["scenario_a_hit"] is False
+    assert outcome["status"] != "SCENARIO A TARGET HIT"
 
 
 def test_horizon_grade_starts_at_window_open_and_uses_daily_monthly_candles():
@@ -3523,7 +3566,7 @@ def test_daily_weekly_closed_forecasts_grade_exact_destination_and_update_kappa(
     daily_payload = {
         "created_ms": daily_open, "origin": 100.0,
         "exact_target_price": 110.0, "projected_close": {"price": 109.0},
-        "projected_high": {"price": 115.0}, "projected_low": {"price": 90.0},
+        "projected_high": {"price": 110.0}, "projected_low": {"price": 90.0},
         "range_68": [90.0, 115.0], "directional_regime": "bullish",
         "invalidation": {"below": 80.0}, "projected_candle_ms": 4 * HOUR,
         "expected_step_sigma": 0.01,
@@ -3548,7 +3591,7 @@ def test_daily_weekly_closed_forecasts_grade_exact_destination_and_update_kappa(
     weekly_payload = {
         "created_ms": weekly_open, "origin": 100.0,
         "exact_target_price": 120.0, "projected_close": {"price": 120.0},
-        "projected_high": {"price": 125.0}, "projected_low": {"price": 90.0},
+        "projected_high": {"price": 120.0}, "projected_low": {"price": 90.0},
         "range_68": [90.0, 125.0], "directional_regime": "bullish",
         "weekly_invalidation": {"below": 80.0}, "projected_candle_ms": DAY,
         "expected_step_sigma": 0.01, "velocity_side": "UP",
@@ -3703,6 +3746,42 @@ def test_volatility_root_cause_uses_continuous_log_range_severity():
     assert audit["volatility_range_log_ratio"] == pytest.approx(math.log(1.1), abs=1e-6)
     assert audit["volatility_range_severity"] == pytest.approx(
         math.tanh(math.log(1.1)), abs=1e-6)
+
+
+def test_exact_target_touch_then_invalidation_transitions_to_scenario_b():
+    from core import qf_selfaudit
+    from core.store import Store
+
+    m = _market()
+    now = 1_700_100_000_000
+    open_ms, close_ms = qf_horizons.window_bounds("4h", now)
+    m.spot.frames["1h"] = pd.DataFrame({
+        "timestamp": [open_ms, open_ms + HOUR],
+        "open": [100.0, 104.0], "high": [106.0, 105.0],
+        "low": [99.0, 93.0], "close": [104.0, 94.0],
+    })
+    payload = {
+        "available": True, "horizon": "4h", "created_ms": open_ms,
+        "origin": 100.0, "directional_regime": "bullish",
+        "projected_high": {"price": 110.0}, "projected_low": {"price": 90.0},
+        "exact_target_price": 105.0, "invalidation": {"below": 95.0},
+        "scenario_a": {"first_target": {"name": "projected_high", "price": 110.0}},
+    }
+    store = Store(":memory:")
+    store.put_qf_horizon_plan("4h", open_ms, close_ms, open_ms, 0, payload)
+    m.spot.last = 104.0
+
+    row, _ = qf_selfaudit.monitor_horizon_plan(store, m, "4h", open_ms + HOUR)
+    assert row["status"] == "SCENARIO A ACTIVE"
+    assert row["outcome"]["exact_target_touched"] is True
+    assert row["outcome"]["scenario_a_hit"] is False
+
+    m.spot.last = 94.0
+    row, _ = qf_selfaudit.monitor_horizon_plan(store, m, "4h", open_ms + 2 * HOUR)
+    assert row["status"] == "SCENARIO B ACTIVE"
+    assert row["outcome"]["state"] == "SCENARIO B ACTIVE"
+    assert row["outcome"]["scenario_a_hit"] is False
+    store.close()
 
 
 def test_horizon_target_hit_status_is_permanent_after_pullback():

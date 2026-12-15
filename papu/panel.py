@@ -78,7 +78,7 @@ def _submit_dropzone(memory, now_ms: int, youtube_url: str, audio_file) -> None:
         st.info("No high-signal falsifiable rule found; the material was discarded.")
 
 
-def render_papu_screen(m, now_ms: int) -> None:
+def render_papu_screen(m, now_ms: int, qf_store=None) -> None:
     st.subheader("Papu's 24-Hour Market Behavior Outlook")
     try:
         memory = _papu_memory(os.environ.get("PAPU_MEMORY_PATH", ""))
@@ -89,9 +89,10 @@ def render_papu_screen(m, now_ms: int) -> None:
     scripts = []
     if memory is not None:
         try:
-            qf_store = _readonly_quant_store(os.environ.get("TI_DATA_DIR", ""))
+            if qf_store is None:
+                qf_store = _readonly_quant_store(os.environ.get("TI_DATA_DIR", ""))
             qf_store.sync(min_gap_s=120)
-            quant = read_quant_context(m, now_ms, qf_store=qf_store)
+            quant = read_quant_context(m, now_ms, qf_store=qf_store, allow_shared=True)
             forecasts = quant["forecasts"]
             puzzles = _make_puzzles(m, forecasts, now_ms, quant.get("raw_order_book"))
             scripts = build_scripts(now_ms, forecasts, puzzles)

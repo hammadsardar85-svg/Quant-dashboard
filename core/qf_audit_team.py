@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import os
 
-AUTO_RECTIFY_ENABLED = os.getenv("QF_AUTO_RECTIFY", "").strip().lower() == "true"
+AUTO_RECTIFY_ENABLED = os.getenv("QF_AUTO_RECTIFY", "true").strip().lower() == "true"
 FACTOR_ALPHA = 0.05
 FACTOR_MIN, FACTOR_MAX = 0.50, 1.50
 FACTOR_REGULARIZATION_ALPHA = 0.02
@@ -220,7 +220,7 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
         0.0,
         velocity_sign * ((actual_high if upward else actual_low) - origin),
     )
-    negligible_excursion = max(abs(origin) * 1e-4, _projected_band_width(payload) * 1e-3, 1e-6)
+    negligible_excursion = max(abs(origin) * 1e-4, _projected_band_width(payload) * 1e-3, 1.0)
     tail_capture_ratio = (
         realized_tail_excursion / projected_tail_excursion
         if projected_tail_excursion >= negligible_excursion else None)

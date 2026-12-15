@@ -138,7 +138,9 @@ def shifts(plan: dict, side: str, stop: float, now: dict) -> list[Shift]:
             out.append(Shift("wall", "shift:wall:gone",
                              f"the {name} that stood {where} the entry at ${float(then):,.0f} is no longer there: "
                              f"the dealers' {edge} is gone"))
-        elif (side == LONG and float(wall_now) < float(stop)) or (side == SHORT and float(wall_now) > float(stop)):
+        elif (float(wall_now) != float(then)
+              and ((side == LONG and float(wall_now) < float(stop))
+                   or (side == SHORT and float(wall_now) > float(stop)))):
             out.append(Shift("wall", f"shift:wall:{int(float(wall_now))}",
                              f"the {name} has moved from ${float(then):,.0f} to ${float(wall_now):,.0f}, beyond your "
                              f"stop at ${float(stop):,.0f}: the dealers' {edge} is no longer yours"))

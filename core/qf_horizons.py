@@ -234,6 +234,8 @@ def _sync_primary_target(sim: dict) -> None:
             else sim.get("projected_close"))
         if isinstance(level, dict) and level.get("t_ms") is not None:
             target["t_ms"] = int(level["t_ms"])
+    if target.get("t_ms") is not None:
+        target["time_pkt"] = _pkt_time(int(target["t_ms"]), str(sim.get("horizon") or "") in ("1w", "1M"))
     sim["primary_target"] = target
 
 
@@ -1790,6 +1792,22 @@ def _sync_targets_from_candles(sim: dict) -> None:
         horizon, candles, sim.get("volatility_schedule") or {})
 
 
+def _enforce_projected_wicks(candles: list[dict]) -> None:
+    for candle in candles:
+        min_wick = max(
+            0.35 * float(candle.get("step_sigma") or 0.0) * abs(float(candle.get("close") or 0.0)),
+            0.01,
+        )
+        candle["high"] = round(max(
+            float(candle["high"]),
+            max(float(candle["open"]), float(candle["close"])) + min_wick,
+        ), 2)
+        candle["low"] = round(min(
+            float(candle["low"]),
+            min(float(candle["open"]), float(candle["close"])) - min_wick,
+        ), 2)
+
+
 def _sync_horizon_outputs(sim: dict) -> None:
     candles = sim.get("projected_candles") or []
     if not candles:
@@ -3030,6 +3048,13 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         })
         candle_open = close_r
 
+    for candle in projected_candles:
+        min_wick = max(0.35 * float(candle["step_sigma"]) * abs(float(candle["close"])), 0.01)
+        candle["high"] = round(max(
+            float(candle["high"]), max(float(candle["open"]), float(candle["close"])) + min_wick), 2)
+        candle["low"] = round(min(
+            float(candle["low"]), min(float(candle["open"]), float(candle["close"])) - min_wick), 2)
+
     projected_high_candle = max(projected_candles, key=lambda candle: candle["high"])
     projected_low_candle = min(projected_candles, key=lambda candle: candle["low"])
     projected_high = float(projected_high_candle["high"])
@@ -3038,13 +3063,31 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     lo_t = int(projected_low_candle["end_ms"])
     projected_close_price = float(projected_candles[-1]["close"])
     projected_close_time = int(projected_candles[-1]["end_ms"])
+    if regime == "bullish" and projected_close_price < origin:
+        projected_close_price = round(origin + max(0.01, origin * 0.001), 2)
+        min_wick = max(0.35 * float(sigmas[-1]) * abs(projected_close_price), 0.01)
+        projected_candles[-1]["close"] = projected_close_price
+        projected_candles[-1]["high"] = round(max(
+            float(projected_candles[-1]["high"]), projected_close_price + min_wick), 2)
+        projected_candles[-1]["bullish"] = True
+        projected_candles[-1]["projected_close_label"] = f"Close ~${projected_close_price:,.0f}"
+    elif regime == "bearish" and projected_close_price > origin:
+        projected_close_price = round(origin - max(0.01, origin * 0.001), 2)
+        min_wick = max(0.35 * float(sigmas[-1]) * abs(projected_close_price), 0.01)
+        projected_candles[-1]["close"] = projected_close_price
+        projected_candles[-1]["low"] = round(min(
+            float(projected_candles[-1]["low"]), projected_close_price - min_wick), 2)
+        projected_candles[-1]["bullish"] = False
+        projected_candles[-1]["projected_close_label"] = f"Close ~${projected_close_price:,.0f}"
 
+    volatility_buffer = 1.5 * abs(origin) * math.sqrt(sum(s * s for s in sigmas[:steps]))
+    if horizon == "1h":
+        step_sigma = float(velocity.get("expected_step_sigma") or 0.0)
+        volatility_buffer = max(volatility_buffer, abs(origin) * max(0.0025, 2.5 * step_sigma))
     if primary_side == "UP":
-        invalidation = {"below": round(
-            origin - 1.5 * abs(origin) * math.sqrt(sum(s * s for s in sigmas[:steps])), 2)}
+        invalidation = {"below": round(origin - volatility_buffer, 2)}
     else:
-        invalidation = {"above": round(
-            origin + 1.5 * abs(origin) * math.sqrt(sum(s * s for s in sigmas[:steps])), 2)}
+        invalidation = {"above": round(origin + volatility_buffer, 2)}
     if not invalidation or next(iter(invalidation.values()), None) is None:
         invalidation = {"above": round(origin + max(origin * 0.005, 0.01), 2)}
     levels: list[dict] = []
@@ -3243,6 +3286,8 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         "touch_probabilities": {lv["label"]: lv["p_touch"] for lv in levels},
     }
     _sync_horizon_outputs(result)
+    _enforce_projected_wicks(result.get("projected_candles") or [])
+    _sync_horizon_outputs(result)
     if locked_parent and not directional_lock_exempt:
         parent_level = _parent_invalidation(parent_payload, locked_parent[2])
         if parent_level is not None:
@@ -3256,6 +3301,13 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
                     math.ceil(max(float(result["invalidation"]["below"]), parent_level) * 100)
                     / 100
                 )
+    if horizon == "1h":
+        if primary_side == "UP" and result["invalidation"].get("below") is not None:
+            result["invalidation"]["below"] = round(min(
+                float(result["invalidation"]["below"]), origin - volatility_buffer), 2)
+        elif primary_side == "DOWN" and result["invalidation"].get("above") is not None:
+            result["invalidation"]["above"] = round(max(
+                float(result["invalidation"]["above"]), origin + volatility_buffer), 2)
     invalidation = result["invalidation"]
     if horizon == "1w":
         _weekly_velocity_blocks(result, now_ms)

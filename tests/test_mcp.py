@@ -189,7 +189,12 @@ def test_the_horizon_plans_come_back_in_brief_with_their_record_and_one_in_full(
                                     "volatility_tier_hits": 0},
                              "1d": {"plans": 1, "scored": 0, "direction_hits": 0, "high_hits": 0, "low_hits": 0, "invalidation_held": 0,
                                     "volatility_tier_hits": 0}}
+    day_horizon = mcp_tools.horizon_plans(ro, "1d", now_ms=NOW)["plans"][0]
+    today = mcp_tools.todays_plan(ro, mcp_tools._iso(DAY0)[:10], now_ms=NOW)
     assert [p["horizon"] for p in mcp_tools.horizon_plans(ro, "1d", now_ms=NOW)["plans"]] == ["1d"]
+    assert today["horizon_1d"]["status"] == day_horizon["status"]
+    assert today["horizon_1d"]["trade_zones"] == day_horizon["trade_zones"]
+    assert today["horizon_1d"]["invalidation"] == day_horizon["invalidation"]
     assert len(mcp_tools.horizon_plans(ro, "4h", limit=1, now_ms=NOW)["plans"]) == 1
     assert mcp_tools.horizon_plans(ro, "1w", now_ms=NOW)["plans"] == [] and mcp_tools.horizon_plans(ro, "1w", now_ms=NOW)["record"] == {}
     one = mcp_tools.horizon_plan(ro, "4h", now_ms=NOW + 3 * H)

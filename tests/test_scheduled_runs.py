@@ -127,6 +127,26 @@ def test_a_stale_print_a_reboot_fixture_data_or_no_key_runs_nothing(monkeypatch)
     s.close()
 
 
+def test_four_hour_heartbeat_persists_director_recon_and_trap_sweep(monkeypatch):
+    calls, store = [], Store(":memory:")
+    store.backend = "turso"
+    fake_runs(monkeypatch, calls)
+    monkeypatch.setattr(
+        sr, "_trap_sweep",
+        lambda store, m, analyses, now, settings: calls.append(("trap_sweep", now))
+        or "TRAP sweep: 0 declared, 0 candidate(s) scanned",
+    )
+    now = DAY + 16 * H
+
+    out = sr.run(store, market(), ANALYSES, now, SETTINGS)
+
+    assert calls == [("director", now), ("war_room", now), ("trap_sweep", now)]
+    assert out["key"] == f"run:heartbeat:{now - now % sr.HEARTBEAT_MS}"
+    assert sr.run(store, market(), ANALYSES, now + MIN, SETTINGS) is None
+    assert len(calls) == 3
+    store.close()
+
+
 def test_a_failed_half_is_named_and_the_other_half_still_runs(monkeypatch):
     calls, s = [], Store(":memory:")
 

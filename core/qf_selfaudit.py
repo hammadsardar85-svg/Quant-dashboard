@@ -635,17 +635,15 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         (actual["high"].astype(float) >= projected_hi)
         | (actual["low"].astype(float) <= projected_lo)
     ]
-    target_hit_ms = (exact_target_touch_ms if horizon in ("1h", "4h", "1d", "1w", "1M") and exact_target
-                     else int(target_hits["timestamp"].astype("int64").iloc[0]) + bar_ms
-                     if not target_hits.empty else None)
+    target_hit_ms = (
+        int(target_hits["timestamp"].astype("int64").iloc[0]) + bar_ms
+        if not target_hits.empty else None)
     scenario_a = payload.get("scenario_a") or {}
     a_targets = (
         scenario_a.get("first_target") or first_target,
         scenario_a.get("second_target") or second_target,
     )
-    scenario_a_hit = (exact_target_touch_ms is not None
-                      if horizon in ("1h", "4h", "1d", "1w", "1M") and exact_target
-                      else any(target_was_touched(target) for target in a_targets))
+    scenario_a_hit = any(target_was_touched(target) for target in a_targets)
     scenario_b_target = payload.get("scenario_b_target") or (
         payload.get("scenario_b_plan") or {}).get("target") or {}
     invalidation_b = payload.get("invalidation_b") or {}
@@ -745,6 +743,8 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
     lesson = (f"{horizon} forecast matched direction, levels, close, sequence and volatility."
               if not issues else f"{horizon} forecast: " + "; ".join(issues) + ".")
     target_hit = bool(target_hit_ms is not None or scenario_a_hit)
+    if invalidation_a_breached:
+        scenario_a_hit = False
     if target_hit and invalidation_held:
         scenario_a_hit = True
         call_hit = True
@@ -818,6 +818,7 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         "first_target_touch_ms": first_target_touch_ms,
         "second_target_touch_ms": second_target_touch_ms,
         "exact_target_touch_ms": exact_target_touch_ms,
+        "exact_target_touched": exact_target_touch_ms is not None,
         "target_hit_ms": target_hit_ms,
         "scenario_a_hit": bool(scenario_a_hit),
         "scenario_b_recovery": bool(scenario_b_recovery),
@@ -1708,6 +1709,7 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
                  "scenario_a_breach_price": a_breach_price,
                  "scenario_a_breach_level": {a_breach_side: a_breach_level},
                  "invalidation_a_breached": True,
+                 "scenario_a_hit": False,
                  "price": current_price})
             row = store.qf_horizon_plan(horizon, row["window_open_ms"]) or row
             status = "SCENARIO B ACTIVE"
@@ -1810,12 +1812,12 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
     if status in ("SCENARIO A ACTIVE", "RECALIBRATED · SCENARIO A ACTIVE"):
         a = payload.get("scenario_a") or {}
         exact_target = payload.get("exact_target_price")
+        exact_target_touch_ms = None
         if horizon in ("1h", "4h", "1d", "1w", "1M") and exact_target is not None:
             target_name = ("projected_high" if float(exact_target) >= float(
                 payload.get("origin") or price or exact_target) else "projected_low")
-            targets = [{"name": target_name, "price": exact_target}]
-        else:
-            targets = [a.get("first_target") or {}, a.get("second_target") or {}]
+            exact_target_touch_ms = target_hit_ms({"name": target_name, "price": exact_target})
+        targets = [a.get("first_target") or {}, a.get("second_target") or {}]
         if not any(targets):
             sequence = payload.get("path_sequence") or {}
             targets = [
@@ -1828,13 +1830,22 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
             return row, None
         hit = next(((target, target_hit_ms(target)) for target in targets
                     if target_hit_ms(target) is not None), None)
+        outcome_update = {
+            "exact_target_touch_ms": exact_target_touch_ms,
+            "exact_target_touched": exact_target_touch_ms is not None,
+        }
         if hit:
             target, hit_ms = hit
             store.update_qf_horizon_plan(
                 row["id"], "SCENARIO A TARGET HIT", hit_ms,
-                {"state": "SCENARIO A TARGET HIT", "target": target,
-                 "price": current_price}, target_hit_ms=hit_ms)
+                {**outcome_update, "state": "SCENARIO A TARGET HIT", "target": target,
+                 "scenario_a_hit": True, "price": current_price}, target_hit_ms=hit_ms)
             return store.qf_horizon_plan(horizon, row["window_open_ms"]) or row, None
+        if exact_target_touch_ms is not None:
+            store.update_qf_horizon_plan(
+                row["id"], status, now_ms,
+                {**outcome_update, "scenario_a_hit": False, "price": current_price})
+            row = store.qf_horizon_plan(horizon, row["window_open_ms"]) or row
     return row, invalidated
 
 
@@ -1897,6 +1908,7 @@ def persist_and_grade(store, m, now_ms: int, daily_plan: dict | None = None) -> 
             else:
                 final_status = "CLOSED"
             outcome["scenario_state"] = final_status
+            outcome["state"] = final_status
             lesson = outcome.get("lesson") or outcome.get("mistake") or \
                 "The forecast matched direction, levels, close, sequence and volatility."
             from core import qf_audit_team

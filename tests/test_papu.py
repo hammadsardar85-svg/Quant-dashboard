@@ -540,6 +540,34 @@ def test_quant_reader_uses_only_readonly_plan_and_audit_interfaces(monkeypatch):
     assert result["raw_order_book"]["depth"]["imbalance_025"] == -0.2
 
 
+def test_quant_reader_accepts_explicit_shared_writable_store(monkeypatch):
+    from core import qf_selfaudit
+    from papu.quant_reader import HORIZONS, read_quant_context
+
+    class SharedStore:
+        readonly = False
+        backend = "turso"
+
+        @staticmethod
+        def qf_horizon_snapshot(now_ms, horizons):
+            return {}
+
+        @staticmethod
+        def book_report(now_ms=None, spot=None):
+            return None
+
+    monkeypatch.setattr(qf_selfaudit, "horizon_audit", lambda *args: {"windows": 0, "logbook": []})
+    monkeypatch.setattr(qf_selfaudit, "previous_window_verdict", lambda *args: None)
+    store = SharedStore()
+
+    result = read_quant_context(
+        NS(spot=NS(last=100.0, frames={})), 1_700_000_000_000,
+        qf_store=store, allow_shared=True,
+    )
+
+    assert set(result["forecasts"]) == set(HORIZONS)
+
+
 def test_quant_reader_marks_missing_active_rows_unavailable(monkeypatch):
     from core import qf_selfaudit
     from papu.quant_reader import HORIZONS, read_quant_context

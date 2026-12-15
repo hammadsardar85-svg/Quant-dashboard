@@ -228,17 +228,17 @@ def _quantitative_shape(sim: dict, live_spot: float | None) -> dict:
     }
 
 
-def read_quant_context(m, now_ms: int, qf_store=None) -> dict:
+def read_quant_context(m, now_ms: int, qf_store=None, *, allow_shared: bool = False) -> dict:
     """Read active stored horizons and audits without writing QF state.
 
     If no Store is supplied, a temporary ``Store(readonly=True)`` is opened and closed. A supplied
-    store must advertise read-only mode to prevent accidental access through the app's writable store.
+    store must advertise read-only mode unless the caller explicitly opts into the app's shared store.
     """
     owned_store = qf_store is None
     if owned_store:
         from core.store import Store
         qf_store = Store(readonly=True)
-    elif not getattr(qf_store, "readonly", False):
+    elif not getattr(qf_store, "readonly", False) and not allow_shared:
         raise ValueError("Papu accepts only a read-only Quant Forecast store.")
     try:
         from core import qf_horizons, qf_selfaudit

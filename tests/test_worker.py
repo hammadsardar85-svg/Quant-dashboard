@@ -1,5 +1,6 @@
 """The 24/7 worker and the shared store: one pass runs the page's steps, and two senders never double-send."""
 import os
+import sqlite3
 
 import pytest
 
@@ -238,6 +239,48 @@ def test_turso_secrets_are_found_even_inside_a_section():
                                                                   "TURSO_AUTH_TOKEN": tok}}
     assert store_mod.find_turso(pasted_under_a_section) == {"TURSO_DATABASE_URL": url, "TURSO_AUTH_TOKEN": tok}
     assert store_mod.find_turso({"TURSO_DATABASE_URL": url, "TURSO_AUTH_TOKEN": "  "}) == {"TURSO_DATABASE_URL": url}
+
+
+def test_turso_resolution_uses_env_then_dotenv_then_secrets(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "TURSO_DATABASE_URL=libsql://dotenv.turso.io\n"
+        "TURSO_AUTH_TOKEN=dotenv-token\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
+    monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
+    load_env = store_mod._load_local_env
+    monkeypatch.setattr(store_mod, "_load_local_env", lambda: load_env(env_file))
+
+    assert store_mod.resolve_turso_settings({
+        "TURSO_DATABASE_URL": "libsql://secrets.turso.io",
+        "TURSO_AUTH_TOKEN": "secrets-token",
+    }) == ("libsql://dotenv.turso.io", "dotenv-token")
+
+    monkeypatch.setenv("TURSO_DATABASE_URL", "libsql://env.turso.io")
+    assert store_mod.resolve_turso_settings({
+        "TURSO_DATABASE_URL": "libsql://secrets.turso.io",
+        "TURSO_AUTH_TOKEN": "secrets-token",
+    }) == ("libsql://env.turso.io", "dotenv-token")
+
+
+def test_store_uses_turso_when_both_env_credentials_are_set(tmp_path, monkeypatch):
+    monkeypatch.setenv("TURSO_DATABASE_URL", "libsql://example.turso.io")
+    monkeypatch.setenv("TURSO_AUTH_TOKEN", "test-token")
+
+    def fake_turso_connection(*_args, **_kwargs):
+        connection = sqlite3.connect(":memory:")
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    monkeypatch.setattr(store_mod, "_TursoConnection", fake_turso_connection)
+
+    store = store_mod.Store(tmp_path / "shared.sqlite")
+
+    assert store.backend == "turso"
+    assert store.path.endswith("shared.turso.db")
+    store.close()
 
 
 def test_the_store_says_why_it_is_not_on_turso(tmp_path, monkeypatch):

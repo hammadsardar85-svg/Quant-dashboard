@@ -33,6 +33,7 @@ INVALID_STALE_MS = 2 * 3_600_000       # the same for an invalidation
 RUN_GAP_MS = 30 * 60_000               # never two runs within half an hour
 MAX_RUNS_PER_DAY = 6
 DAY_MS = 86_400_000
+HEARTBEAT_MS = 4 * 3_600_000
 KEY = "run:"
 KIND = "run"
 
@@ -120,6 +121,21 @@ def triggers(cal_events, qf_rows, now_ms: int) -> list[dict]:
     return sorted(out, key=lambda d: d["at_ms"])
 
 
+def heartbeat_due(recent: list[dict], now_ms: int) -> dict | None:
+    """A bounded four-hour desk heartbeat for persisted recon and trap reports."""
+    bucket = int(now_ms) - int(now_ms) % HEARTBEAT_MS
+    key = f"{KEY}heartbeat:{bucket}"
+    if any(str(row.get("dedup_key") or "") == key for row in recent or []):
+        return None
+    return {
+        "key": key,
+        "at_ms": bucket,
+        "reason": "four-hour desk heartbeat",
+        "plain": "the scheduled four-hour desk heartbeat",
+        "heartbeat": True,
+    }
+
+
 def due(recent: list[dict], cal_events, qf_rows, now_ms: int) -> tuple[dict | None, str | None]:
     """(the trigger to run now, None) or (None, why not) or (None, None) when nothing is due. `recent`: the
     ledger's 'run:' rows (ts_ms, dedup_key, headline)."""
@@ -186,6 +202,49 @@ def _war_room(store, m, analyses: dict, now_ms: int, settings) -> str:
     return f"Live war room: {recon.bias} ({what})"
 
 
+def _trap_sweep(store, m, analyses: dict, now_ms: int, settings) -> str:
+    import asyncio
+    from core.agents.judge import Judge
+    from core.agents.live_recon import build_state
+    from core.agents.llm import LLMClient
+    from core.agents.recon_profiles import PROFILES
+    from core.agents.trap_desk import judge_candidate, record
+    from core.traps import find_candidates, tf_label
+
+    judge = Judge(settings, typesafe_key=settings.typesafe_key, llm=LLMClient(settings))
+    declared = 0
+    scanned = 0
+    plan, claimed = [], set()
+    for category, profile in PROFILES.items():
+        for timeframe in profile.timeframes:
+            if timeframe not in claimed:
+                claimed.add(timeframe)
+                plan.append((category, timeframe))
+    grouped = {}
+    for category, timeframe in plan:
+        grouped.setdefault(category, []).append(timeframe)
+    for category, timeframes in grouped.items():
+        profile = PROFILES[category]
+        state = build_state(m, analyses, now_ms=now_ms, profile=profile)
+        candidates = find_candidates(state, tuple(timeframes))
+        scanned += len(candidates)
+        if not candidates:
+            continue
+        verdict = asyncio.run(judge_candidate(judge, state, candidates[0], profile))
+        trap_id = record(store, verdict, category, now_ms)
+        if trap_id is not None:
+            declared += 1
+            candidate = verdict.candidate
+            store.add_side_note(
+                profile.window_open(now_ms), now_ms, "TRAP", f"trap:{trap_id}",
+                f"TRAP desk: {candidate.label} anchored at {candidate.level:,.0f} on the "
+                f"{tf_label(candidate.timeframe)} chart.",
+                f"Invalidated at {candidate.invalidation:,.0f}; pays off at "
+                f"{candidate.plays_out:,.0f}. " + "; ".join(candidate.evidence),
+                m.spot.last, category=category)
+    return f"TRAP sweep: {declared} declared, {scanned} candidate(s) scanned"
+
+
 def run(store, m, analyses: dict, now_ms: int, settings, result=None, may_run: bool = True) -> dict | None:
     """One pass's check: run the agents if a trigger is due and allowed. Returns the ledger row's key and
     headline when something was written, else None. Never raises."""
@@ -200,7 +259,16 @@ def run(store, m, analyses: dict, now_ms: int, settings, result=None, may_run: b
         recent = store.market_alerts_keyed(KEY, limit=50)
         trigger, why = due(recent, events, rows, now_ms)
         if trigger is None:
-            return None
+            if getattr(store, "backend", "sqlite") != "turso":
+                return None
+            trigger = heartbeat_due(recent, now_ms)
+            if trigger is None:
+                return None
+            runs = [row for row in recent or [] if not _is_skip(row)]
+            today = sum(1 for row in runs if now_ms - int(row.get("ts_ms") or 0) < DAY_MS)
+            if today >= MAX_RUNS_PER_DAY:
+                return None
+            why = None
         price = getattr(getattr(m, "spot", None), "last", None)
         if why == "daily cap":
             head = (f"{_head('NO NEW REPORT', price)}\nTriggered by {trigger['plain']}, but {MAX_RUNS_PER_DAY} {CAP_MARK}. "
@@ -220,7 +288,10 @@ def run(store, m, analyses: dict, now_ms: int, settings, result=None, may_run: b
             return None
         store.mark_market_notified([row_id])
         report = None
-        for name, fn in (("Director", _director), ("Live war room", _war_room)):
+        jobs = [("Director", _director), ("Live war room", _war_room)]
+        if trigger.get("heartbeat"):
+            jobs.append(("TRAP sweep", _trap_sweep))
+        for name, fn in jobs:
             try:
                 got = fn(store, m, analyses, now_ms, settings)
                 if name == "Director":

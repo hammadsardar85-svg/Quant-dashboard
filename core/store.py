@@ -203,12 +203,12 @@ def _lower_row(cur, values) -> dict:
 
 log = logging.getLogger(__name__)
 
-_LOCAL_ENV_PATH = pathlib.Path("/workspaces/Quant-dashboard/.env")
+_LOCAL_ENV_PATH = pathlib.Path(__file__).resolve().parents[1] / ".env"
 
 
-def _load_local_env(path: str | os.PathLike = _LOCAL_ENV_PATH) -> None:
+def _load_local_env(path: str | os.PathLike | None = None) -> None:
     """Load missing environment variables from the workspace .env without overriding process state."""
-    env_path = pathlib.Path(path)
+    env_path = pathlib.Path(path or _LOCAL_ENV_PATH)
     if not env_path.is_file():
         return
     try:
@@ -237,14 +237,6 @@ except ImportError:                 # pragma: no cover - depends on the environm
 DB_ERRORS: tuple[type[BaseException], ...] = (sqlite3.Error,) + ((libsql.Error,) if libsql else ())
 
 
-def turso_settings() -> tuple[str, str] | None:
-    """(url, token) when both are set in the environment: the dashboard and the worker then share one
-    hosted database. Streamlit Cloud wipes a local file on every deploy, which is why the accuracy
-    report never reached ten scored windows."""
-    url, token = os.environ.get("TURSO_DATABASE_URL", "").strip(), os.environ.get("TURSO_AUTH_TOKEN", "").strip()
-    return (url, token) if url and token else None
-
-
 TURSO_KEYS = ("TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN")
 
 
@@ -261,6 +253,21 @@ def find_turso(secrets: dict) -> dict[str, str]:
         if str(v or "").strip():
             found[k] = str(v).strip()
     return found
+
+
+def resolve_turso_settings(secrets: dict | None = None) -> tuple[str, str] | None:
+    """Resolve shared Turso credentials in precedence order: process env, workspace .env, secrets."""
+    _load_local_env()
+    found = {key: os.environ.get(key, "").strip() for key in TURSO_KEYS}
+    if not all(found.values()) and secrets:
+        secret_found = find_turso(secrets)
+        found = {key: found[key] or secret_found.get(key, "") for key in TURSO_KEYS}
+    return tuple(found[key] for key in TURSO_KEYS) if all(found.values()) else None
+
+
+def turso_settings() -> tuple[str, str] | None:
+    """Return the shared Turso credentials for the current process and workspace."""
+    return resolve_turso_settings()
 
 
 class _TursoCursor:

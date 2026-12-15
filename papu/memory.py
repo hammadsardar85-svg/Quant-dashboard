@@ -138,7 +138,8 @@ def resolve_turso_settings(secrets: Mapping | None = None) -> tuple[str, str] | 
             token = _secret_value(secrets, f"{prefix}_AUTH_TOKEN")
         if url and token:
             return url, token
-    return None
+    from core.store import resolve_turso_settings as resolve_shared_turso_settings
+    return resolve_shared_turso_settings(dict(secrets))
 
 
 def _default_path() -> pathlib.Path:

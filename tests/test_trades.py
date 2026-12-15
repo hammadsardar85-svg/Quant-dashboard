@@ -89,6 +89,7 @@ def test_the_supporting_wall_moving_beyond_the_stop_or_vanishing_is_a_shift():
     gone = trades.shifts(plan, trades.LONG, 79_000.0, now(None))
     assert [(x.kind, x.key) for x in gone] == [("wall", "shift:wall:gone")] and "no longer there" in gone[0].note
     assert trades.shifts(plan, trades.LONG, 79_000.0, now(79_400.0)) == [], "still between the entry and the stop"
+    assert trades.shifts(plan, trades.LONG, 79_000.0, now(79_500.0)) == [], "unchanged wall is not a shift"
     assert trades.shifts({"basis": {"wall": None}}, trades.LONG, 79_000.0, now(None)) == [], "no wall at entry"
     assert trades.shifts({}, trades.LONG, 79_000.0, now(None)) == [], "an older card without a basis warns of nothing"
     short_plan = {"basis": {"timeframe": "1h", "flow_state": None, "wall": 81_500.0, "wall_kind": "call wall"}}

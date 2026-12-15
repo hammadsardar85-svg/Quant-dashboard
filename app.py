@@ -1480,7 +1480,7 @@ if screen == "qf":
         _qf_sim["outcome"] = _qf_row.get("outcome")
         if str(_qf_sim["plan_status"]).upper().startswith("SCENARIO B") \
                 and isinstance(_qf_sim.get("scenario_b_plan"), dict):
-            _qf_sim = qf_horizons.apply_active_scenario(_qf_sim, _qf_sim["plan_status"])
+            _qf_sim = qf_horizons.apply_active_scenario(_qf_sim, _qf_sim["plan_status"], higher_tf_context=_qf_bundle)
         if not _qf_sim.get("available"):
             st.info("The active Turso horizon row is not available for display.")
         elif _qf_horizon == "1h" and (

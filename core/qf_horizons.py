@@ -2791,10 +2791,12 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     factor_net_score = sum(f["contribution"] for f in factors.values())
     clipped_factor_score = _clip(factor_net_score)
     factor_clip_adjustment = clipped_factor_score - factor_net_score
+    higher_bias = _higher_bias_direction(higher_tf_context, horizon)
+    if higher_bias == "bearish" and drift_bias_adjustment > 0.0:
+        drift_bias_adjustment = 0.0
     drift_bias_used = _clip(drift_bias_adjustment, -0.15, 0.15)
     net_score = _clip(clipped_factor_score + drift_bias_used)
     calibration_drift_contribution = net_score - clipped_factor_score
-    higher_bias = _higher_bias_direction(higher_tf_context, horizon)
     velocity_direction = "bullish" if velocity["velocity_side"] == "UP" else "bearish"
     log_velocity = math.log(max(float(velocity["velocity_ratio"]), 1e-6))
     velocity_activation = max(0.0, math.tanh(log_velocity))
@@ -3096,9 +3098,20 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     if not invalidation or next(iter(invalidation.values()), None) is None:
         invalidation = {"above": round(origin + max(origin * 0.005, 0.01), 2)}
     levels: list[dict] = []
+    gamma_wall_pin = (
+        dealer_call_wall is not None and dealer_put_wall is not None
+        and round(float(dealer_call_wall), 2) == round(float(dealer_put_wall), 2)
+    )
+    if gamma_wall_pin:
+        levels.append(_level_odds(
+            "Gamma Pin (Call/Put Wall)", float(dealer_call_wall), spot,
+            running_high, running_low))
     for label, key in (
-        ("Call Wall", "call_wall"), ("Put Wall", "put_wall"), ("Zero Gamma Flip", "zero_gamma_level")
+        ("Call Wall", "call_wall"), ("Put Wall", "put_wall"),
+        ("Zero Gamma Flip", "zero_gamma_level")
     ):
+        if gamma_wall_pin and key in ("call_wall", "put_wall"):
+            continue
         value = gamma.get(key) if gamma.get("available") else None
         if value:
             levels.append(_level_odds(label, float(value), spot, running_high, running_low))
@@ -3196,6 +3209,10 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         "iv_weight": spec.iv_weight,
         "gamma_regime": gamma.get("regime"),
         "gamma_scale": gamma_scale,
+        "gamma_wall_pin": gamma_wall_pin,
+        "gamma_pin_strike": (
+            round(float(dealer_call_wall), 2) if gamma_wall_pin else None),
+        "htf_clamp_weight": drift_scale,
         "calibration_drift_bias": drift_bias_adjustment,
         "locked_parent_horizon": locked_parent[0] if locked_parent else None,
         "directional_lock": locked_parent[2] if locked_parent else None,

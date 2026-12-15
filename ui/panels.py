@@ -2925,7 +2925,8 @@ def qf_plain_outlook_html(sim: dict) -> str:
 
 def qf_horizon_audit_html(audit: dict) -> str:
     """Horizon mistake review from completed forecast windows."""
-    windows = int(audit.get("windows") or 0)
+    windows = int(audit.get("graded_windows", audit.get("windows")) or 0)
+    active_window_in_progress = bool(audit.get("active_window_in_progress"))
     logbook = audit.get("logbook") or []
     multiplier = float(audit.get("calibration_multiplier") or 1.0)
     drift = float(audit.get("drift_bias_adjustment") or 0.0)
@@ -3007,8 +3008,10 @@ def qf_horizon_audit_html(audit: dict) -> str:
             + _kv("Volatility tier hits", f"{tier}/{windows}")
             + "</div>")
     verdict = str(audit.get("latest_verdict") or "").upper()
-    badge = ("<span class='ti-chip up'>✓ HIT</span>" if verdict == "HIT" else
-             "<span class='ti-chip up'>✓ MET</span>" if verdict == "MET" else
+    badge = ("<span class='ti-chip up'>✓ HIT</span>"
+             if verdict == "HIT" and not active_window_in_progress else
+             "<span class='ti-chip up'>✓ MET</span>"
+             if verdict == "MET" and not active_window_in_progress else
              "<span class='ti-chip down' style='opacity:.58'>✗ MISSED</span>"
              if verdict == "MISSED" else "")
     body += (f"<p>{badge} <strong>Latest root cause:</strong> "
@@ -3174,15 +3177,41 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
     body = "<div style='overflow-wrap: break-word; max-width: 100%;'>"
     if reanchoring:
         body += "<p class='muted'><strong>Re-anchoring...</strong> Showing levels recalculated from current spot for the remainder of this window.</p>"
+    if sim.get("horizon") == "1M":
+        try:
+            monthly_origin = float(sim.get("origin") or 0.0)
+            current_spot = float(sim.get("current_spot") or sim.get("live_price") or 0.0)
+        except (TypeError, ValueError, OverflowError):
+            monthly_origin = current_spot = 0.0
+        if monthly_origin > 0.0 and current_spot > 0.0:
+            move_pct = (current_spot / monthly_origin - 1.0) * 100.0
+            if abs(move_pct) > 15.0:
+                body += (
+                    "<p class='ti-wire-line'><strong>Tactical context:</strong> "
+                    f"Current spot {money(current_spot)} is {move_pct:+.1f}% from "
+                    f"the monthly origin {money(monthly_origin)}; evaluate monthly "
+                    "levels against current spot.</p>"
+                )
+        if sim.get("gamma_wall_pin") and sim.get("gamma_pin_strike") is not None:
+            body += (
+                "<p class='muted'>Call and put gamma walls coincide at the pin strike "
+                f"{money(sim.get('gamma_pin_strike'))}.</p>"
+            )
     verdict = sim.get("previous_window_verdict") or {}
     if verdict:
         calibration = verdict.get("calibration") or {}
-        multiplier = float(calibration.get(
-            "sigma_multiplier", sim.get("sigma_calibration_multiplier", 1.0)))
-        drift = float(calibration.get(
-            "drift_bias_adjustment", sim.get("drift_bias_adjustment", 0.0)))
-        badge = ("<span class='ti-chip up'>✓ MET</span>" if verdict.get("met") else
-                 "<span class='ti-chip down' style='opacity:.58'>✗ MISSED</span>")
+        multiplier = float(sim.get(
+            "effective_sigma_mult", calibration.get(
+                "sigma_multiplier", sim.get("sigma_calibration_multiplier", 1.0))))
+        drift = float(sim.get(
+            "drift_bias_adjustment", calibration.get("drift_bias_adjustment", 0.0)))
+        now = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
+        active_window_in_progress = int(sim.get("window_close_ms") or 0) > now
+        badge = (
+            "" if verdict.get("met") and active_window_in_progress else
+            "<span class='ti-chip up'>✓ MET</span>" if verdict.get("met") else
+            "<span class='ti-chip down' style='opacity:.58'>✗ MISSED</span>"
+        )
 
         def accuracy_label(key: str) -> str:
             value = verdict.get(key)
@@ -3197,7 +3226,7 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
                  f"Close accuracy {accuracy_label('close_accuracy_pct')}</p>"
                  f"<p><strong>Root cause:</strong> "
                  f"{html.escape(str(verdict.get('root_cause') or verdict.get('summary') or '—'))}</p>"
-                 f"<p class='muted'>Updated sigma multiplier ×{multiplier:.2f} · "
+                 f"<p class='muted'>Active sigma multiplier ×{multiplier:.2f} · "
                  f"Drift bias {drift:+.3f}</p></div>")
     else:
         body += (f"<p class='muted'>Active calibration: sigma ×"

@@ -1596,7 +1596,9 @@ if screen == "qf":
                 panels.render(panels.qf_plain_outlook_html(_qf_sim))
                 panels.render(panels.qf_level_odds_html(_qf_sim))
                 panels.render(panels.qf_horizon_audit_html(
-                    qf_selfaudit.horizon_audit(store, _qf_horizon, m.spot.frames)))
+                    qf_selfaudit.horizon_audit(
+                        store, _qf_horizon, m.spot.frames,
+                        now_ms=now_ms, simulation=_qf_sim)))
 
 # ---------- phone footer: the feed list, which lives in the folded-away sidebar on a desktop ----------
 if screen == "papu":

@@ -9,6 +9,7 @@ FACTOR_ALPHA = 0.05
 FACTOR_MIN, FACTOR_MAX = 0.50, 1.50
 FACTOR_REGULARIZATION_ALPHA = 0.02
 SIGMA_MIN, SIGMA_MAX = 0.65, 1.15
+SIGMA_MIN_BY_HORIZON = {"1d": 0.90}
 DRIFT_MIN, DRIFT_MAX = -0.15, 0.15
 DRIFT_ALPHA = 0.05
 DRIFT_REGULARIZATION_ALPHA = 0.02
@@ -112,6 +113,8 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
             multipliers[name] = 1.0
     for name in factors:
         multipliers.setdefault(name, 1.0)
+    factor_alpha = FACTOR_ALPHA * (
+        0.25 if root_cause == "exact_destination_miss" else 1.0)
     actual_direction = str(outcome.get("actual_direction") or "").upper()
     actual_sign = 1.0 if actual_direction == "BULLISH" else (
         -1.0 if actual_direction == "BEARISH" else 0.0)
@@ -129,7 +132,7 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
         target = (FACTOR_MIN if double_failure else
                   FACTOR_MAX if score * actual_sign > 0 else FACTOR_MIN)
         new = clamp_calibration(
-            old + FACTOR_ALPHA * (target - old)
+            old + factor_alpha * (target - old)
             + FACTOR_REGULARIZATION_ALPHA * (1.0 - old),
             FACTOR_MIN, FACTOR_MAX)
         multipliers[name] = round(new, 4)
@@ -140,7 +143,8 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
         old_sigma = float(previous.get("sigma_multiplier", 1.0))
     except (TypeError, ValueError):
         old_sigma = 1.0
-    old_sigma = clamp_calibration(old_sigma, SIGMA_MIN, SIGMA_MAX)
+    sigma_min = max(SIGMA_MIN, SIGMA_MIN_BY_HORIZON.get(horizon, SIGMA_MIN))
+    old_sigma = clamp_calibration(old_sigma, sigma_min, SIGMA_MAX)
     projected_range = float((payload.get("projected_high") or {}).get("price") or 0.0) - float(
         (payload.get("projected_low") or {}).get("price") or 0.0)
     actual_range = float(outcome.get("actual_high") or outcome.get("high") or 0.0) - float(
@@ -150,7 +154,7 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
         actual_range * old_sigma / sigma_band_width
         if sigma_band_width > 0 and actual_range > 0 else old_sigma)
     new_sigma = clamp_calibration(
-        old_sigma + SIGMA_ALPHA * (sigma_target - old_sigma), SIGMA_MIN, SIGMA_MAX)
+        old_sigma + SIGMA_ALPHA * (sigma_target - old_sigma), sigma_min, SIGMA_MAX)
 
     try:
         old_drift = float(previous.get("drift_bias_adjustment", 0.0))
@@ -174,8 +178,10 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
                     and close_level is not None else old_drift)
     if drift_samples < DRIFT_MIN_SAMPLES:
         drift_target = old_drift
+    drift_alpha = DRIFT_ALPHA * (
+        0.20 if root_cause == "exact_destination_miss" else 1.0)
     new_drift = clamp_calibration(
-        old_drift + DRIFT_ALPHA * (drift_target - old_drift)
+        old_drift + drift_alpha * (drift_target - old_drift)
         + DRIFT_REGULARIZATION_ALPHA * (0.0 - old_drift),
         DRIFT_MIN, DRIFT_MAX)
 

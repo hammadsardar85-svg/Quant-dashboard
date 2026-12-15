@@ -1748,11 +1748,16 @@ def apply_active_scenario(sim: dict, status: str,
         zone_text = (
             f"${float(zone['low']):,.0f}–${float(zone['high']):,.0f}"
             if zone.get("low") is not None and zone.get("high") is not None else "—")
+        b_label = (
+            "SCENARIO B TARGET HIT"
+            if str(status or "").upper() == "SCENARIO B TARGET HIT"
+            else "SCENARIO B ACTIVE"
+        )
         sim["three_line_directive"] = [
-            (f"1. SCENARIO B ACTIVE · {view['direction']} reversal; locked destination "
+            (f"1. {b_label} · {view['direction']} reversal; locked destination "
              f"${float(target_price):,.0f}."
              if target_price is not None else
-             "1. SCENARIO B ACTIVE · reversal destination unavailable."),
+             f"1. {b_label} · reversal destination unavailable."),
             (f"2. Reversal path: ${float(origin):,.0f} → {zone_text} → "
              f"${float(target_price):,.0f} → ${float(close):,.0f} expected close."
              if origin is not None and target_price is not None and close is not None else

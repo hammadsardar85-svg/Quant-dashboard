@@ -3075,7 +3075,12 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
         if now < int(sim.get("window_close_ms") or 0) and not invalidated:
             scenario_state = "SCENARIO A ACTIVE"
             reanchoring = not long_anchor
-    scenario_b_active = scenario_state.upper().startswith("SCENARIO B")
+    scenario_state_upper = scenario_state.upper()
+    scenario_a_hit = scenario_state_upper in (
+        "SCENARIO A TARGET HIT", "TARGET HIT"
+    )
+    scenario_b_hit = scenario_state_upper == "SCENARIO B TARGET HIT"
+    scenario_b_active = scenario_state_upper.startswith("SCENARIO B")
     active_view = sim.get("active_scenario_view") or {}
     summary_sim = sim
     if scenario_b_active and not active_view:
@@ -3101,8 +3106,12 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
                        "TRENDING BEARISH" if structure.endswith("BEARISH)") else
                        "CHOPPY RANGE" if structure.startswith("CHOPPY") else
                        f"TRENDING {regime}" if regime in ("BULLISH", "BEARISH") else "CHOPPY RANGE")
-    if scenario_b_active:
+    if scenario_b_hit:
+        structure_label = f"SCENARIO B TARGET HIT · {regime} REVERSAL"
+    elif scenario_b_active:
         structure_label = f"SCENARIO B ACTIVE · {regime} REVERSAL"
+    elif scenario_a_hit:
+        structure_label = f"{structure_label} · TARGET HIT"
     tone = "up" if "BULLISH" in structure_label else "down" if "BEARISH" in structure_label else "neutral"
     inv_text = " / ".join(f"{side} {money(value)}" for side, value in inv.items()) or "—"
     liquidity_magnet = sim.get("primary_liq_magnet")
@@ -3212,9 +3221,14 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
             at_label(a_first.get("t_ms"), include_date) if a_first.get("t_ms") else "—")
         a_second_time = a_second.get("time_pkt") or (
             at_label(a_second.get("t_ms"), include_date) if a_second.get("t_ms") else "—")
+        a_cls = "ti-wire-line up" if scenario_a_hit else "ti-wire-line"
+        a_lbl = (
+            "Scenario A · Locked at anchor · TARGET HIT"
+            if scenario_a_hit else "Scenario A · Locked at anchor"
+        )
         if single_destination:
             body += (
-                "<div class='ti-wire-line'><strong>Scenario A · Locked at anchor</strong>"
+                f"<div class='{a_cls}'><strong>{a_lbl}</strong>"
                 f"<p>Origin {money(sim.get('origin'))} · "
                 f"{html.escape(str(scenario_a.get('direction') or 'RANGE'))} "
                 f"{html.escape(str(scenario_a.get('sigma_band') or '1σ'))} · "
@@ -3225,7 +3239,7 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
                 "</div>")
         else:
             body += (
-                "<div class='ti-wire-line'><strong>Scenario A · Locked at anchor</strong>"
+                f"<div class='{a_cls}'><strong>{a_lbl}</strong>"
                 f"<p>Origin {money(sim.get('origin'))} · "
                 f"{html.escape(str(scenario_a.get('direction') or 'RANGE'))} "
                 f"{html.escape(str(scenario_a.get('sigma_band') or '1σ'))} · "
@@ -3243,8 +3257,12 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
                       and active_zone.get("high") is not None else "—")
         path = active_view.get("path") or {}
         if scenario_b_active:
+            b_lbl = (
+                "SCENARIO B TARGET HIT"
+                if scenario_b_hit else "SCENARIO B ACTIVE"
+            )
             body += (
-                "<div class='ti-wire-line up'><strong>SCENARIO B ACTIVE · "
+                f"<div class='ti-wire-line up'><strong>{b_lbl} · "
                 f"{html.escape(str(active_view.get('direction') or scenario_b.get('direction') or '—'))} "
                 "reversal</strong>"
                 f"<p>Active locked destination: <strong>{money(scenario_b_target)}</strong> · "
@@ -3480,9 +3498,17 @@ def qf_horizon_decision_html(sim: dict, now_ms: int | None = None) -> str:
     else:
         timeframe = "The locked monthly roadmap resets on the 1st at 05:00 PKT."
 
+    st_up = str(sim.get("plan_status") or "").upper()
+    if "TARGET HIT" in st_up and "TARGET HIT" not in scenario.upper():
+        scenario = f"{scenario} · TARGET HIT"
+    sc_tone = (
+        "up" if (scenario.startswith("Scenario B")
+                 or "TARGET HIT" in scenario.upper())
+        else "neutral"
+    )
     body = (
         f"<p class='ti-wire-head'><strong>Overall bias: {html.escape(bias)}</strong> "
-        f"{chip(html.escape(scenario), 'up' if scenario == 'Scenario B' else 'neutral')}</p>"
+        f"{chip(html.escape(scenario), sc_tone)}</p>"
         f"<p class='ti-wire-line'>{html.escape(timeframe)} "
         f"Active destination: <strong>{money(target_price)}</strong>.</p>"
         "<div class='ti-grid3'>"

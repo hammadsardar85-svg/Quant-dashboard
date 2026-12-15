@@ -4388,3 +4388,44 @@ def test_horizon_grade_persists_scorecard_metrics_and_sequence(monkeypatch):
     assert graded["status"] == "SCENARIO A TARGET HIT"
     assert graded["target_hit_ms"] == outcome["target_hit_ms"]
     store.close()
+
+
+def test_target_hit_badges_render_in_overview_and_decision():
+    base = {
+        "available": True,
+        "horizon": "1d",
+        "horizon_label": "1-Day (24h)",
+        "directional_regime": "bullish",
+        "market_structure": "TRENDING (BULLISH)",
+        "origin": 100.0,
+        "exact_target_price": 110.0,
+        "projected_high": {"price": 110.0},
+        "projected_low": {"price": 98.0},
+        "projected_close": {"price": 108.0},
+        "invalidation": {"below": 95.0},
+        "scenario_a": {
+            "direction": "BULLISH",
+            "exact_target_price": 110.0,
+            "expected_close": 108.0,
+            "invalidation_a": {"below": 95.0},
+        },
+        "scenario_b_plan": {
+            "direction": "BEARISH",
+            "trigger": {"levels": {"below": 95.0}},
+            "target": {"price": 90.0},
+            "expected_close": 91.0,
+            "invalidation_b": {"above": 97.0},
+        },
+    }
+    sim_a = {**base, "plan_status": "SCENARIO A TARGET HIT"}
+    ov_a = panels.qf_horizon_overview_html(sim_a)
+    dec_a = panels.qf_horizon_decision_html(sim_a)
+    assert "Scenario A · Locked at anchor · TARGET HIT" in ov_a
+    assert "Scenario A · TARGET HIT" in dec_a
+
+    sim_b = {**base, "plan_status": "SCENARIO B TARGET HIT"}
+    ov_b = panels.qf_horizon_overview_html(sim_b)
+    dec_b = panels.qf_horizon_decision_html(sim_b)
+    assert "SCENARIO B TARGET HIT" in ov_b
+    assert "SCENARIO B ACTIVE" not in ov_b
+    assert "Scenario B · TARGET HIT" in dec_b

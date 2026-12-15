@@ -1239,6 +1239,7 @@ def select_active_horizon_plan(rows: list[dict], horizon: str,
         if row.get("horizon") == horizon
         and int(row.get("window_open_ms") or 0) == int(window_open_ms)
         and str(row.get("status") or "").upper() != "SUPERSEDED"
+        and (row.get("payload") or {}).get("available") is not False
         and (now_ms is None or (
             int(row.get("window_open_ms") or 0) <= int(now_ms)
             < int(row.get("window_close_ms") or 0)))

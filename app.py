@@ -1426,7 +1426,6 @@ if screen == "qf":
     except Exception as e:  # noqa: BLE001 - never silently present a possibly stale horizon snapshot
         _qf_store_sync_error = e
         st.error(f"Could not refresh stored horizon plans from Turso: {type(e).__name__}: {e}")
-        st.stop()
     _qf_horizon_label = st.segmented_control(
         "Quant Forecast horizon",
         ["1-Hour", "4-Hour", "1-Day (24h)", "1-Week", "1-Month"],
@@ -1440,13 +1439,27 @@ if screen == "qf":
     }[_qf_horizon_label]
 
     _qf_horizon_rows = {}
+    _qf_query_errors = []
+    _qf_turso_secrets = _turso_secrets()
+    if store.backend != "turso":
+        _qf_missing = [key for key in TURSO_KEYS if not _qf_turso_secrets.get(key)]
+        if _qf_missing:
+            st.warning("Quant Forecast requires Turso credentials. Missing: " + ", ".join(_qf_missing))
+        else:
+            st.warning("Quant Forecast could not connect to Turso; the dashboard is showing no stored plans.")
     for _existing_horizon in ("1M", "1w", "1d", "4h", "1h"):
         _existing_open = qf_horizons.candle_open_ms(_existing_horizon, now_ms)
-        _existing_rows = store.qf_horizon_plans(horizon=_existing_horizon, limit=10000)
+        try:
+            _existing_rows = store.qf_horizon_plans(horizon=_existing_horizon, limit=5)
+        except Exception as e:  # noqa: BLE001 - report the failed read and keep the other horizons usable
+            _qf_query_errors.append(f"{_existing_horizon}: {type(e).__name__}: {e}")
+            continue
         _existing_row = panels.select_active_horizon_plan(
             _existing_rows, _existing_horizon, _existing_open, now_ms=now_ms)
         if _existing_row is not None:
             _qf_horizon_rows[_existing_horizon] = _existing_row
+    if _qf_query_errors:
+        st.error("Could not read stored horizon plans from Turso: " + "; ".join(_qf_query_errors))
     _qf_bundle = {
         horizon: {
             **qf_horizons.json_safe_copy(row.get("payload") or {}),
@@ -1461,59 +1474,59 @@ if screen == "qf":
                     < int(_qf_row.get("window_close_ms") or 0))):
         st.info("No active Turso horizon plan covers the current time. "
                 "The worker will publish the plan at its next scheduled PKT anchor.")
-        st.stop()
+    else:
+        _qf_sim = qf_horizons.json_safe_copy(_qf_row.get("payload") or {})
+        _qf_sim["plan_status"] = _qf_row.get("status") or "SCENARIO A ACTIVE"
+        _qf_sim["outcome"] = _qf_row.get("outcome")
+        if str(_qf_sim["plan_status"]).upper().startswith("SCENARIO B") \
+                and isinstance(_qf_sim.get("scenario_b_plan"), dict):
+            _qf_sim = qf_horizons.apply_active_scenario(_qf_sim, _qf_sim["plan_status"])
+        if not _qf_sim.get("available"):
+            st.info("The active Turso horizon row is not available for display.")
+        elif _qf_horizon == "1h" and (
+                _qf_sim.get("projected_candle") != "15m"
+                or len(_qf_sim.get("projected_candles") or []) != 4
+                or len(_qf_sim.get("step_breakdown") or []) != 4):
+            st.error("The active 1h Turso plan must contain four 15-minute projected candles.")
+        else:
+            _qf_sim["previous_window_verdict"] = qf_selfaudit.previous_window_verdict(
+                store, _qf_horizon, now_ms)
+            if _qf_sim.get("auto_recovery"):
+                panels.render(panels.qf_auto_recovery_notice_html())
+            if "DOUBLE INVALIDATION" in str(_qf_sim["plan_status"]).upper() \
+                    or str(_qf_sim["plan_status"]).upper() == "STAND ASIDE":
+                st.error("Both locked scenarios failed. The stored plan is in stand-aside state.")
 
-    _qf_sim = qf_horizons.json_safe_copy(_qf_row.get("payload") or {})
-    _qf_sim["plan_status"] = _qf_row.get("status") or "SCENARIO A ACTIVE"
-    if not _qf_sim.get("available"):
-        st.info("The active Turso horizon row is not available for display.")
-        st.stop()
-    if _qf_horizon == "1h" and (
-            _qf_sim.get("projected_candle") != "15m"
-            or len(_qf_sim.get("projected_candles") or []) != 4
-            or len(_qf_sim.get("step_breakdown") or []) != 4):
-        st.error("The active 1h Turso plan must contain four 15-minute projected candles.")
-        st.stop()
-
-    _qf_sim["previous_window_verdict"] = qf_selfaudit.previous_window_verdict(
-        store, _qf_horizon, now_ms)
-    if _qf_sim.get("auto_recovery"):
-        panels.render(panels.qf_auto_recovery_notice_html())
-    if "DOUBLE INVALIDATION" in str(_qf_sim["plan_status"]).upper() \
-            or str(_qf_sim["plan_status"]).upper() == "STAND ASIDE":
-        st.error("Both locked scenarios failed. The stored plan is in stand-aside state.")
-
-    _qf_frame_tf = {
-        "1h": "15m", "4h": "1h", "1d": "4h", "1w": "1d", "1M": "1w",
-    }[_qf_horizon]
-    _qf_frame = (
-        m.spot.frames.get(_qf_frame_tf)
-        if qf_horizons.has_perp_market_data(m) else None
-    )
-    _qf_sim["current_spot"] = (
-        m.spot.last if qf_horizons.has_perp_market_data(m) else None
-    )
-    _qf_main, _qf_side = st.columns([1.65, 1.35], gap="large")
-    with _qf_main:
-        with st.container(key=f"ti_chart_qf_{_qf_horizon}"):
-            if _qf_frame is not None:
-                st.caption("Stored projected OHLC candlesticks")
-                render_qf_projected_candles_chart(
-                    _qf_sim, _qf_frame, dark, height=560, signal=signal, now_ms=now_ms)
-                st.caption("Stored forecast path and volatility envelope")
-                render_qf_horizon_chart(
-                    _qf_sim, _qf_frame, dark, height=420, signal=signal, now_ms=now_ms)
-            else:
-                st.info("Perpetual context candles are unavailable; stored plan levels remain unchanged.")
-    with _qf_side:
-        panels.render(panels.qf_horizon_overview_html(_qf_sim, now_ms=now_ms))
-        panels.render(panels.qf_volatility_regime_html(_qf_sim))
-        panels.render(panels.qf_drift_attribution_html(_qf_sim))
-        panels.render(panels.qf_plain_outlook_html(_qf_sim))
-        panels.render(panels.qf_level_odds_html(_qf_sim))
-        panels.render(panels.qf_horizon_audit_html(
-            qf_selfaudit.horizon_audit(store, _qf_horizon, m.spot.frames)))
-    st.stop()
+            _qf_frame_tf = {
+                "1h": "15m", "4h": "1h", "1d": "4h", "1w": "1d", "1M": "1w",
+            }[_qf_horizon]
+            _qf_frame = (
+                m.spot.frames.get(_qf_frame_tf)
+                if qf_horizons.has_perp_market_data(m) else None
+            )
+            _qf_sim["current_spot"] = (
+                m.spot.last if qf_horizons.has_perp_market_data(m) else None
+            )
+            _qf_main, _qf_side = st.columns([1.65, 1.35], gap="large")
+            with _qf_main:
+                with st.container(key=f"ti_chart_qf_{_qf_horizon}"):
+                    if _qf_frame is not None:
+                        st.caption("Stored projected OHLC candlesticks")
+                        render_qf_projected_candles_chart(
+                            _qf_sim, _qf_frame, dark, height=560, signal=signal, now_ms=now_ms)
+                        st.caption("Stored forecast path and volatility envelope")
+                        render_qf_horizon_chart(
+                            _qf_sim, _qf_frame, dark, height=420, signal=signal, now_ms=now_ms)
+                    else:
+                        st.info("Perpetual context candles are unavailable; stored plan levels remain unchanged.")
+            with _qf_side:
+                panels.render(panels.qf_horizon_overview_html(_qf_sim, now_ms=now_ms))
+                panels.render(panels.qf_volatility_regime_html(_qf_sim))
+                panels.render(panels.qf_drift_attribution_html(_qf_sim))
+                panels.render(panels.qf_plain_outlook_html(_qf_sim))
+                panels.render(panels.qf_level_odds_html(_qf_sim))
+                panels.render(panels.qf_horizon_audit_html(
+                    qf_selfaudit.horizon_audit(store, _qf_horizon, m.spot.frames)))
 
 # ---------- phone footer: the feed list, which lives in the folded-away sidebar on a desktop ----------
 if screen == "papu":

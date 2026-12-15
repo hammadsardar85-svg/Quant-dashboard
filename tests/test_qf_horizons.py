@@ -2050,6 +2050,19 @@ def test_active_horizon_selection_requires_covering_window_and_uses_latest_versi
     assert panels.select_active_horizon_plan(rows, "1d", opened, now_ms=closed) is None
 
 
+@pytest.mark.parametrize("status", ["SCENARIO A TARGET HIT", "SCENARIO B TARGET HIT"])
+def test_active_horizon_selection_accepts_target_hit_rows(status):
+    opened, closed = qf_horizons.window_bounds("1d", 1_700_100_000_000)
+    now_ms = opened + 12 * HOUR
+    row = {
+        "id": 4, "horizon": "1d", "window_open_ms": opened,
+        "window_close_ms": closed, "version": 4, "status": status,
+        "payload": {"available": True},
+    }
+
+    assert panels.select_active_horizon_plan([row], "1d", opened, now_ms=now_ms) == row
+
+
 def test_monthly_active_view_uses_locked_close_as_exact_target_and_hides_superseded():
     now_ms = 1_800_000_000_000
     sim = {

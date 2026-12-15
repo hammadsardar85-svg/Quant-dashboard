@@ -142,6 +142,8 @@ def test_quant_forecast_view_reads_only_current_turso_horizon_rows():
     assert '"1-Hour", "4-Hour", "1-Day (24h)", "1-Week", "1-Month"' in qf_view
     assert '"1h": "15m"' in qf_view
     assert "store.qf_horizon_plans" in qf_view
+    assert "limit=5" in qf_view
+    assert "limit=10000" not in qf_view
     assert "int(_qf_row.get(\"window_open_ms\") or 0) <= now_ms" in qf_view
     assert "load_daily_plan_window" not in qf_view
     assert "qf.align_plan_to_horizon" not in qf_view
@@ -453,6 +455,16 @@ def test_quant_forecast_horizon_switch_keeps_the_top_level_screen(app):
     assert any("No active Turso horizon plan" in item.value for item in at.info)
 
 
+def test_missing_quant_forecast_row_renders_notice_and_downstream_content(app, monkeypatch):
+    monkeypatch.setattr(Store, "qf_horizon_plans", lambda *_args, **_kwargs: [])
+
+    at = visit(app, "qf")
+
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("No active Turso horizon plan" in item.value for item in at.info)
+    assert any("The ledger persists in SQLite" in item.value for item in at.caption)
+
+
 def test_quant_forecast_page_is_read_only(app, monkeypatch):
     from core import qf_horizons, qf_selfaudit
 
@@ -556,6 +568,69 @@ def test_1d_horizon_renders_from_stored_row_without_daily_plan(app, monkeypatch)
     assert all(sim["exact_target_price"] == 45_709.63 for sim in rendered)
     assert all(sim["active_scenario_view"]["invalidation"] == {"above": 49_322.83}
                for sim in rendered)
+
+
+def test_scenario_b_target_hit_propagates_status_outcome_and_display(app, monkeypatch):
+    from core import qf_horizons
+    from ui import charts
+
+    now_ms = int(time.time() * 1000)
+    window_open, window_close = qf_horizons.window_bounds("1d", now_ms)
+    payload = {
+        "available": True,
+        "horizon": "1d",
+        "origin": 47_580.1,
+        "directional_regime": "bearish",
+        "exact_target_price": 45_709.63,
+        "expected_close": 45_709.63,
+        "scenario_a": {"direction": "BEARISH", "invalidation": {"above": 49_322.83}},
+        "scenario_b_plan": {
+            "direction": "BULLISH",
+            "target": {"price": 50_100.0, "t_ms": window_close},
+            "expected_close": 49_850.0,
+            "invalidation_b": {"below": 46_500.0},
+        },
+        "scenario_b_target": {"price": 50_100.0, "t_ms": window_close},
+        "invalidation_b": {"below": 46_500.0},
+        "projected_candles": [],
+    }
+    outcome = {"status": "SCENARIO B TARGET HIT", "target_hit_ms": now_ms - 1_000}
+    row = {
+        "id": 9, "horizon": "1d", "window_open_ms": window_open,
+        "window_close_ms": window_close, "version": 4,
+        "status": "SCENARIO B TARGET HIT", "payload": payload, "outcome": outcome,
+    }
+    rendered = []
+
+    monkeypatch.setattr(Store, "qf_horizon_plans", lambda _store, horizon=None, limit=100: [row] if horizon == "1d" else [])
+    monkeypatch.setattr(qf_horizons, "has_perp_market_data", lambda _market: True)
+    monkeypatch.setattr(charts, "render_qf_projected_candles_chart", lambda sim, *_args, **_kwargs: rendered.append(sim))
+    monkeypatch.setattr(charts, "render_qf_horizon_chart", lambda sim, *_args, **_kwargs: rendered.append(sim))
+
+    at = visit(app, "qf")
+
+    assert not at.exception, [e.value for e in at.exception]
+    assert rendered
+    assert all(sim["plan_status"] == "SCENARIO B TARGET HIT" for sim in rendered)
+    assert all(sim["outcome"] == outcome for sim in rendered)
+    assert all(sim["active_scenario_view"]["direction"] == "BULLISH" for sim in rendered)
+    assert all(sim["active_scenario_view"]["target"]["price"] == 50_100.0 for sim in rendered)
+    assert all(sim["active_scenario_view"]["expected_close"] == 49_850.0 for sim in rendered)
+    assert all(sim["active_scenario_view"]["invalidation"] == {"below": 46_500.0} for sim in rendered)
+    assert all(sim["decision_card"]["overall_bias"] == "Bullish" for sim in rendered)
+
+
+def test_quant_forecast_query_failure_renders_error_without_halt(app, monkeypatch):
+    def fail_query(*_args, **_kwargs):
+        raise RuntimeError("turso unavailable")
+
+    monkeypatch.setattr(Store, "qf_horizon_plans", fail_query)
+
+    at = visit(app, "qf")
+
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("Could not read stored horizon plans from Turso" in item.value for item in at.error)
+    assert any("The ledger persists in SQLite" in item.value for item in at.caption)
 
 
 def test_clearing_the_strip_keeps_the_open_screen():

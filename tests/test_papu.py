@@ -87,6 +87,7 @@ def test_papu_gemini_key_precedes_legacy_key(monkeypatch):
     monkeypatch.delenv("PAPU_GEMINI_API_KEY")
     assert gemini_api_key() == "legacy-key"
 
+    monkeypatch.delenv("GEMINI_API_KEY")
     monkeypatch.setitem(
         sys.modules, "streamlit",
         NS(secrets={"PAPU_GEMINI_API_KEY": "papu-secret"}),

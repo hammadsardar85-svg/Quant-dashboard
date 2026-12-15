@@ -195,6 +195,9 @@ def test_the_horizon_plans_come_back_in_brief_with_their_record_and_one_in_full(
     assert today["horizon_1d"]["status"] == day_horizon["status"]
     assert today["horizon_1d"]["trade_zones"] == day_horizon["trade_zones"]
     assert today["horizon_1d"]["invalidation"] == day_horizon["invalidation"]
+    assert today["horizon_1d"]["projected_high"]["price"] == day_horizon["projected_high"]["price"]
+    assert today["horizon_1d"]["projected_low"]["price"] == day_horizon["projected_low"]["price"]
+    assert today["active_daily_levels"] == today["horizon_1d"]
     assert len(mcp_tools.horizon_plans(ro, "4h", limit=1, now_ms=NOW)["plans"]) == 1
     assert mcp_tools.horizon_plans(ro, "1w", now_ms=NOW)["plans"] == [] and mcp_tools.horizon_plans(ro, "1w", now_ms=NOW)["record"] == {}
     one = mcp_tools.horizon_plan(ro, "4h", now_ms=NOW + 3 * H)

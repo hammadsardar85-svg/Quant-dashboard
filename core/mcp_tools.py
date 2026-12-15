@@ -128,11 +128,29 @@ def todays_plan(store, day_utc: str | None = None, now_ms: int | None = None) ->
                              store.book_report(now_ms=now),
                              week=week["payload"] if week else None, self_audit=qf_selfaudit.latest(store, now))
     out["available"] = True
-    horizon_row = store.qf_horizon_plan("1d", day)
+    horizon_rows = store.qf_horizon_plans(horizon="1d", limit=100)
+    horizon_row = next(
+        (row for row in horizon_rows
+         if int(row.get("window_open_ms") or 0) == day
+         and str(row.get("status") or "").upper() != "SUPERSEDED"),
+        None,
+    )
+    if horizon_row is None and day == day_start(now):
+        from ui.panels import select_active_horizon_plan
+        horizon_row = select_active_horizon_plan(
+            horizon_rows, "1d", day, now_ms=now)
     if horizon_row is not None:
         horizon_payload = horizon_row.get("payload") or {}
-        out["horizon_1d"] = {
+        daily_levels = {
             "status": horizon_row.get("status") or "SCENARIO A ACTIVE",
+            "projected_high": qf_horizons.json_safe_copy(
+                horizon_payload.get("projected_high") or {}),
+            "projected_low": qf_horizons.json_safe_copy(
+                horizon_payload.get("projected_low") or {}),
+            "exact_target_price": horizon_payload.get("exact_target_price"),
+            "invalidation_a": qf_horizons.json_safe_copy(
+                horizon_payload.get("invalidation_a")
+                or horizon_payload.get("invalidation") or {}),
             "trade_zones": qf_horizons.json_safe_copy(horizon_payload.get("trade_zones") or {}),
             "invalidation": qf_horizons.json_safe_copy(
                 horizon_payload.get("invalidation_a") or horizon_payload.get("invalidation") or {}),
@@ -141,6 +159,8 @@ def todays_plan(store, day_utc: str | None = None, now_ms: int | None = None) ->
             "window_open_utc": _iso(horizon_row.get("window_open_ms")),
             "window_close_utc": _iso(horizon_row.get("window_close_ms")),
         }
+        out["horizon_1d"] = daily_levels
+        out["active_daily_levels"] = qf_horizons.json_safe_copy(daily_levels)
     out["store"] = {"day_utc": _iso(day), "served_from": _row_summary(row),
                     "plans_this_day": [_row_summary(r) for r in rows]}
     return _clean(out)

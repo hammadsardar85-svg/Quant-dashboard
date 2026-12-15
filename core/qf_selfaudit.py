@@ -275,7 +275,8 @@ def _scenario_b_reversal_target(payload: dict) -> float | None:
     if not math.isfinite(sigma_dollars):
         return None
     invalidation = payload.get("invalidation_a") or payload.get("invalidation") or {}
-    regime = str(payload.get("directional_regime") or payload.get("regime") or "").lower()
+    regime = str(payload.get("predicted_direction") or payload.get("directional_regime")
+                 or payload.get("regime") or "").lower()
     if regime == "bearish" and invalidation.get("above") is not None:
         try:
             level = float(invalidation["above"])
@@ -529,7 +530,10 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         and bool((close_prices >= float(inv["above"])).any())
     )
     invalidation_held = not hard_invalidation_breached
-    predicted = str(payload.get("directional_regime") or payload.get("regime") or "neutral").lower()
+    predicted = str(
+        payload.get("predicted_direction") or payload.get("directional_regime")
+        or payload.get("regime") or "neutral"
+    ).lower()
     range68 = payload.get("range_68") or ()
     range_width = (max(0.0, float(range68[1]) - float(range68[0]))
                    if isinstance(range68, (list, tuple)) and len(range68) >= 2 else 0.0)
@@ -614,9 +618,26 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
     sequence = payload.get("path_sequence") or {}
     first_target = sequence.get("first_target") or payload.get("first_target") or {}
     second_target = sequence.get("second_target") or payload.get("second_target") or {}
-    exact_target = ({"price": exact_level,
-                     "name": "projected_high" if exact_level >= origin else "projected_low"}
-                    if exact_level is not None else {})
+    primary_side = str(payload.get("primary_target_side") or "").upper()
+    if predicted == "bullish":
+        primary_side = "UP"
+    elif predicted == "bearish":
+        primary_side = "DOWN"
+    directional_target = None
+    if primary_side in ("UP", "DOWN"):
+        endpoint = projected_hi if primary_side == "UP" else projected_lo
+        exact_is_directional = (
+            exact_level is not None
+            and (exact_level > origin if primary_side == "UP" else exact_level < origin)
+        )
+        directional_target = (
+            float(exact_level) if exact_is_directional else float(endpoint)
+        )
+    exact_target = (
+        {"price": directional_target,
+         "name": "projected_high" if primary_side == "UP" else "projected_low"}
+        if directional_target is not None else {}
+    )
     if horizon in ("1h", "4h", "1d", "1w", "1M") and exact_target:
         exact_target_touch_ms = target_touch_ms(exact_target)
         first_target_touch_ms = exact_target_touch_ms
@@ -631,19 +652,6 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
                               and first_target_touch_ms != second_target_touch_ms)
         sequence_hit = bool(sequence_evaluated and first_target_touch_ms < second_target_touch_ms)
 
-    target_hits = actual[
-        (actual["high"].astype(float) >= projected_hi)
-        | (actual["low"].astype(float) <= projected_lo)
-    ]
-    target_hit_ms = (
-        int(target_hits["timestamp"].astype("int64").iloc[0]) + bar_ms
-        if not target_hits.empty else None)
-    scenario_a = payload.get("scenario_a") or {}
-    a_targets = (
-        scenario_a.get("first_target") or first_target,
-        scenario_a.get("second_target") or second_target,
-    )
-    scenario_a_hit = any(target_was_touched(target) for target in a_targets)
     scenario_b_target = payload.get("scenario_b_target") or (
         payload.get("scenario_b_plan") or {}).get("target") or {}
     invalidation_b = payload.get("invalidation_b") or {}
@@ -655,9 +663,19 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         a_breach_mask |= actual_closes >= float(invalidation_a["above"])
     a_breach_rows = actual[a_breach_mask]
     invalidation_a_breached = not a_breach_rows.empty
-    activation_after_ms = (
+    a_breach_ms = (
         int(a_breach_rows["timestamp"].astype("int64").iloc[0]) + bar_ms
-        if invalidation_a_breached else close)
+        if invalidation_a_breached else None
+    )
+    activation_after_ms = (
+        a_breach_ms if a_breach_ms is not None else close)
+    target_hit_ms = (
+        exact_target_touch_ms
+        if direction_hit and exact_target_touch_ms is not None
+        and (a_breach_ms is None or exact_target_touch_ms < a_breach_ms)
+        else None
+    )
+    scenario_a_hit = target_hit_ms is not None
     after_activation = actual[
         actual["timestamp"].astype("int64") >= activation_after_ms]
     invalidation_b_breached = invalidation_hit(invalidation_b, after_activation)
@@ -667,7 +685,8 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
     scenario_b_hit = False
     if quantified_scenario_b_target is not None and quantified_scenario_b_target > 0 \
             and not after_activation.empty:
-        regime = str(payload.get("directional_regime") or payload.get("regime") or "").lower()
+        regime = str(payload.get("predicted_direction") or payload.get("directional_regime")
+                     or payload.get("regime") or "").lower()
         if regime == "bearish":
             realized_reversal = float(after_activation["high"].astype(float).max())
         elif regime == "bullish":
@@ -706,17 +725,11 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         float(payload.get("velocity_ratio") or 0.0)
     )
 
-    def tier(value: float) -> str:
-        if value >= 0.80:
-            return "Very High"
-        if value >= 0.55:
-            return "High"
-        if value >= 0.30:
-            return "Moderate"
-        return "Low"
-
     predicted_tier = str(payload.get("volatility_tier") or "Moderate")
-    actual_tier = tier(annualized)
+    from core import qf_horizons
+    actual_tier = qf_horizons._plain_volatility_tier(
+        annualized, horizon=horizon,
+        thresholds=payload.get("volatility_tier_thresholds"))
     tier_hit = actual_tier == predicted_tier
     issues = []
     if not direction_hit:
@@ -742,10 +755,10 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
                   if not issues else issues[0])
     lesson = (f"{horizon} forecast matched direction, levels, close, sequence and volatility."
               if not issues else f"{horizon} forecast: " + "; ".join(issues) + ".")
-    target_hit = bool(target_hit_ms is not None or scenario_a_hit)
-    if invalidation_a_breached:
-        scenario_a_hit = False
-    if target_hit and invalidation_held:
+    target_hit = bool(
+        scenario_a_hit and direction_hit and not invalidation_a_breached
+    )
+    if target_hit:
         scenario_a_hit = True
         call_hit = True
         verdict = "HIT"
@@ -754,7 +767,7 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         lesson = f"{horizon} target reached; hard invalidation held."
     else:
         call_hit = not issues
-        status = ("DOUBLE INVALIDATION — DRAWING BOARD" if double_invalidated else
+        status = ("INVALIDATED" if double_invalidated else
                   "SCENARIO B ACTIVE" if invalidation_a_breached else
                   "CLOSED")
         verdict = ("INVALIDATED" if double_invalidated or not invalidation_held
@@ -772,6 +785,7 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         "realized_close": round(end, 2),
         "verdict": verdict,
         "status": status,
+        "state": status,
         "root_cause": root_cause,
         "call_hit": bool(call_hit),
         "direction_hit": bool(direction_hit),
@@ -1132,13 +1146,13 @@ def effective_sigma_calibration(store, horizon: str, market, now_ms: int,
         -0.5 * max(0.0, follow_through_z) ** 2)
     effective_history = 1.0 + (
         history["sigma_multiplier"] - 1.0) * follow_through_discount
-    effective_drift_bias = drift_bias * follow_through_discount
-    effective = max(
-        0.65,
-        min(2.25, effective_history
-            * math.exp(0.35 * math.log(
-                max(1.0, rho_live) if fraction_elapsed >= 0.05 else 1.0))),
-    )
+    effective_drift_bias = clamp_calibration(
+        drift_bias * follow_through_discount, DRIFT_MIN, DRIFT_MAX)
+    effective = clamp_calibration(
+        effective_history
+        * math.exp(0.35 * math.log(
+            max(1.0, rho_live) if fraction_elapsed >= 0.05 else 1.0)),
+        SIGMA_MIN, SIGMA_MAX)
     return {
         "sigma_multiplier": history["sigma_multiplier"],
         "effective_drift_bias_adjustment": effective_drift_bias,
@@ -1428,9 +1442,10 @@ def _recover_double_invalidated_plan(store, m, row: dict, postmortem: dict,
         postmortem["failure_classification"] = "whipsaw_reversal"
     postmortem["expected_range"] = float(expected_range or 0.0)
     postmortem["realized_range"] = realized_range
+    postmortem["state"] = "INVALIDATED"
+    postmortem["status"] = "INVALIDATED"
     if not store.update_qf_horizon_plan(
-            row["id"], "DOUBLE INVALIDATION — DRAWING BOARD", now_ms,
-            postmortem, score=True):
+            row["id"], "INVALIDATED", now_ms, postmortem, score=True):
         raise RuntimeError(f"Could not persist {horizon} double-invalidation post-mortem.")
 
     lesson = (
@@ -1462,13 +1477,9 @@ def _recover_double_invalidated_plan(store, m, row: dict, postmortem: dict,
     recovery_result = qf_horizons.recalibrate_on_double_failure(
         store, m, row, postmortem, now_ms, daily_plan)
     if recovery_result["state"] != "RECALIBRATED":
-        terminal_status = (
-            "STAND ASIDE" if recovery_result["state"] == "STAND ASIDE"
-            else f"DOUBLE INVALIDATION — {recovery_result['state']}"
-        )
         store.update_qf_horizon_plan(
-            row["id"], terminal_status, now_ms,
-            {"auto_recalibration": recovery_result}, score=True)
+            row["id"], "INVALIDATED", now_ms,
+            {"state": "INVALIDATED", "auto_recalibration": recovery_result}, score=True)
         return store.qf_horizon_plan(horizon, open_ms) or row
 
     replacement = recovery_result["payload"]
@@ -1587,7 +1598,8 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
         return row, None
     payload = row.get("payload") or {}
     status = str(row.get("status") or "SCENARIO A ACTIVE").upper()
-    if status.startswith("DOUBLE INVALIDATION"):
+    if status.startswith("DOUBLE INVALIDATION") or (
+            status == "INVALIDATED" and (row.get("outcome") or {}).get("double_invalidated")):
         recovered = _recover_double_invalidated_plan(
             store, m, row, row.get("outcome") or {}, now_ms, daily_plan)
         return recovered, recovered.get("status")
@@ -1710,6 +1722,8 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
                  "scenario_a_breach_level": {a_breach_side: a_breach_level},
                  "invalidation_a_breached": True,
                  "scenario_a_hit": False,
+                 "target_hit": False,
+                 "target_hit_ms": None,
                  "price": current_price})
             row = store.qf_horizon_plan(horizon, row["window_open_ms"]) or row
             status = "SCENARIO B ACTIVE"
@@ -1766,7 +1780,8 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
                 actual_high = max(actual_high, float(price)) if actual_high is not None else float(price)
                 actual_low = min(actual_low, float(price)) if actual_low is not None else float(price)
             outcome = {
-                "state": "DOUBLE INVALIDATION — DRAWING BOARD",
+                "state": "INVALIDATED",
+                "status": "INVALIDATED",
                 "double_invalidated": True,
                 "price": current_price,
                 "invalidation_a": invalidation_a,
@@ -1810,42 +1825,51 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
         return row, invalidated
 
     if status in ("SCENARIO A ACTIVE", "RECALIBRATED · SCENARIO A ACTIVE"):
-        a = payload.get("scenario_a") or {}
         exact_target = payload.get("exact_target_price")
-        exact_target_touch_ms = None
-        if horizon in ("1h", "4h", "1d", "1w", "1M") and exact_target is not None:
-            target_name = ("projected_high" if float(exact_target) >= float(
-                payload.get("origin") or price or exact_target) else "projected_low")
-            exact_target_touch_ms = target_hit_ms({"name": target_name, "price": exact_target})
-        targets = [a.get("first_target") or {}, a.get("second_target") or {}]
-        if not any(targets):
-            sequence = payload.get("path_sequence") or {}
-            targets = [
-                sequence.get("first_target") or {
-                    "name": "projected_high", **(payload.get("projected_high") or {})},
-                sequence.get("second_target") or {
-                    "name": "projected_low", **(payload.get("projected_low") or {})},
-            ]
-        if not any(targets) and row.get("target_hit_ms"):
-            return row, None
-        hit = next(((target, target_hit_ms(target)) for target in targets
-                    if target_hit_ms(target) is not None), None)
+        origin = float(payload.get("origin") or price or exact_target or 0.0)
+        primary_side = str(payload.get("primary_target_side") or "").upper()
+        regime = str(payload.get("predicted_direction") or payload.get("directional_regime")
+                     or payload.get("regime") or "").upper()
+        if regime == "BULLISH":
+            primary_side = "UP"
+        elif regime == "BEARISH":
+            primary_side = "DOWN"
+        target_price = None
+        if primary_side in ("UP", "DOWN"):
+            endpoint = payload.get("projected_high" if primary_side == "UP" else "projected_low") or {}
+            endpoint_price = endpoint.get("price")
+            exact_is_directional = (
+                exact_target is not None
+                and (float(exact_target) > origin if primary_side == "UP"
+                     else float(exact_target) < origin)
+            )
+            target_price = (
+                float(exact_target) if exact_is_directional
+                else float(endpoint_price) if endpoint_price is not None else None
+            )
+        target = (
+            {"name": "projected_high" if primary_side == "UP" else "projected_low",
+             "price": target_price}
+            if target_price is not None else {}
+        )
+        exact_target_touch_ms = target_hit_ms(target) if target else None
         outcome_update = {
             "exact_target_touch_ms": exact_target_touch_ms,
             "exact_target_touched": exact_target_touch_ms is not None,
         }
-        if hit:
-            target, hit_ms = hit
-            store.update_qf_horizon_plan(
-                row["id"], "SCENARIO A TARGET HIT", hit_ms,
-                {**outcome_update, "state": "SCENARIO A TARGET HIT", "target": target,
-                 "scenario_a_hit": True, "price": current_price}, target_hit_ms=hit_ms)
-            return store.qf_horizon_plan(horizon, row["window_open_ms"]) or row, None
         if exact_target_touch_ms is not None:
+            if horizon in ("1d", "1w", "1M"):
+                store.update_qf_horizon_plan(
+                    row["id"], status, now_ms,
+                    {**outcome_update, "scenario_a_hit": False,
+                     "target_hit": False, "state": status, "price": current_price})
+                return store.qf_horizon_plan(horizon, row["window_open_ms"]) or row, None
             store.update_qf_horizon_plan(
-                row["id"], status, now_ms,
-                {**outcome_update, "scenario_a_hit": False, "price": current_price})
-            row = store.qf_horizon_plan(horizon, row["window_open_ms"]) or row
+                row["id"], "SCENARIO A TARGET HIT", exact_target_touch_ms,
+                {**outcome_update, "state": "SCENARIO A TARGET HIT", "target": target,
+                 "scenario_a_hit": True, "target_hit": True,
+                 "price": current_price}, target_hit_ms=exact_target_touch_ms)
+            return store.qf_horizon_plan(horizon, row["window_open_ms"]) or row, None
     return row, invalidated
 
 
@@ -1892,18 +1916,15 @@ def persist_and_grade(store, m, now_ms: int, daily_plan: dict | None = None) -> 
         outcome = grade_horizon_forecast(row, frames)
         if outcome is not None:
             status = str(row.get("status") or "").upper()
-            if (outcome.get("target_hit") and outcome.get("invalidation_held")):
-                final_status = "SCENARIO A TARGET HIT"
-            elif was_superseded:
+            if was_superseded:
                 final_status = "SUPERSEDED"
             elif outcome.get("double_invalidated"):
-                final_status = "DOUBLE INVALIDATION — DRAWING BOARD"
+                final_status = "INVALIDATED"
             elif outcome.get("invalidation_a_breached"):
                 final_status = ("SCENARIO B TARGET HIT" if outcome.get("scenario_b_recovery")
                                 else "SCENARIO B ACTIVE")
-            elif outcome.get("scenario_a_hit"):
-                final_status = "SCENARIO A TARGET HIT"
-            elif status == "TARGET HIT" or outcome.get("target_hit_ms"):
+            elif (outcome.get("target_hit") and outcome.get("direction_hit")
+                  and not outcome.get("invalidation_a_breached")):
                 final_status = "SCENARIO A TARGET HIT"
             else:
                 final_status = "CLOSED"

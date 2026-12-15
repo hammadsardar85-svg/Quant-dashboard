@@ -1234,19 +1234,31 @@ def _parse_ledger_json(text):
 def select_active_horizon_plan(rows: list[dict], horizon: str,
                                window_open_ms: int,
                                now_ms: int | None = None) -> dict | None:
-    candidates = [
+    valid_rows = [
         row for row in rows
         if row.get("horizon") == horizon
-        and int(row.get("window_open_ms") or 0) == int(window_open_ms)
         and str(row.get("status") or "").upper() != "SUPERSEDED"
         and (row.get("payload") or {}).get("available") is not False
+    ]
+    candidates = [
+        row for row in valid_rows
+        if int(row.get("window_open_ms") or 0) == int(window_open_ms)
         and (now_ms is None or (
             int(row.get("window_open_ms") or 0) <= int(now_ms)
             < int(row.get("window_close_ms") or 0)))
     ]
+    if candidates:
+        return max(
+            candidates,
+            key=lambda row: (int(row.get("version") or 0), int(row.get("id") or 0)),
+        )
     return max(
-        candidates,
-        key=lambda row: (int(row.get("version") or 0), int(row.get("id") or 0)),
+        valid_rows,
+        key=lambda row: (
+            int(row.get("window_open_ms") or 0),
+            int(row.get("version") or 0),
+            int(row.get("id") or 0),
+        ),
         default=None,
     )
 

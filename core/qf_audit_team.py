@@ -8,8 +8,8 @@ AUTO_RECTIFY_ENABLED = os.getenv("QF_AUTO_RECTIFY", "true").strip().lower() == "
 FACTOR_ALPHA = 0.05
 FACTOR_MIN, FACTOR_MAX = 0.50, 1.50
 FACTOR_REGULARIZATION_ALPHA = 0.02
-SIGMA_MIN, SIGMA_MAX = 0.65, 1.15
-DRIFT_MIN, DRIFT_MAX = -0.15, 0.15
+SIGMA_MIN, SIGMA_MAX = 0.90, 1.25
+DRIFT_MIN, DRIFT_MAX = -0.08, 0.08
 DRIFT_ALPHA = 0.05
 DRIFT_REGULARIZATION_ALPHA = 0.02
 DRIFT_MIN_SAMPLES = 3
@@ -17,6 +17,7 @@ VELOCITY_ELASTICITY_MIN, VELOCITY_ELASTICITY_MAX = 0.85, 1.15
 VELOCITY_ELASTICITY_DEFAULT = 1.0
 VELOCITY_ELASTICITY_ALPHA = 0.20
 SIGMA_ALPHA = 0.08
+SIGMA_REGULARIZATION_ALPHA = 0.02
 
 
 def clamp_calibration(value: float, lower: float, upper: float) -> float:
@@ -150,7 +151,9 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
         actual_range * old_sigma / sigma_band_width
         if sigma_band_width > 0 and actual_range > 0 else old_sigma)
     new_sigma = clamp_calibration(
-        old_sigma + SIGMA_ALPHA * (sigma_target - old_sigma), SIGMA_MIN, SIGMA_MAX)
+        old_sigma + SIGMA_ALPHA * (sigma_target - old_sigma)
+        + SIGMA_REGULARIZATION_ALPHA * (1.0 - old_sigma),
+        SIGMA_MIN, SIGMA_MAX)
 
     try:
         old_drift = float(previous.get("drift_bias_adjustment", 0.0))
@@ -174,6 +177,12 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
                     and close_level is not None else old_drift)
     if drift_samples < DRIFT_MIN_SAMPLES:
         drift_target = old_drift
+    higher_timeframe_direction = str(
+        payload.get("directional_lock") or payload.get("higher_timeframe_bias") or ""
+    ).lower()
+    if (higher_timeframe_direction == "bearish" and drift_target > 0.0
+            or higher_timeframe_direction == "bullish" and drift_target < 0.0):
+        drift_target = 0.0
     new_drift = clamp_calibration(
         old_drift + DRIFT_ALPHA * (drift_target - old_drift)
         + DRIFT_REGULARIZATION_ALPHA * (0.0 - old_drift),

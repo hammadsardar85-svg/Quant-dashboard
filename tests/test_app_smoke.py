@@ -460,7 +460,7 @@ def test_quant_forecast_horizon_switch_keeps_the_top_level_screen(app):
         assert not at.exception, [e.value for e in at.exception]
         assert at.radio(key="screen").value == "qf"
         assert at.button_group(key="qf_horizon").value == horizon
-    assert any("No active Turso horizon plan" in item.value for item in at.info)
+    assert any("No valid stored plan is available" in item.value for item in at.info)
 
 
 def test_missing_quant_forecast_row_renders_notice_and_downstream_content(app, monkeypatch):
@@ -469,7 +469,7 @@ def test_missing_quant_forecast_row_renders_notice_and_downstream_content(app, m
     at = visit(app, "qf")
 
     assert not at.exception, [e.value for e in at.exception]
-    assert any("No active Turso horizon plan" in item.value for item in at.info)
+    assert any("No valid stored plan is available" in item.value for item in at.info)
     assert any("The ledger persists in SQLite" in item.value for item in at.caption)
 
 

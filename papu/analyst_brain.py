@@ -478,10 +478,12 @@ def gemini_api_key() -> str | None:
         except Exception:  # No Streamlit secrets is expected outside a configured deployment.
             return None
 
-    for name in ("PAPU_GEMINI_API_KEY", "GEMINI_API_KEY"):
+    names = ("PAPU_GEMINI_API_KEY", "GEMINI_API_KEY")
+    for name in names:
         key = os.environ.get(name, "").strip()
         if key:
             return key
+    for name in names:
         key = secret_value(name)
         if key:
             return key

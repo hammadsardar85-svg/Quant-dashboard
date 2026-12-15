@@ -1504,12 +1504,16 @@ if screen == "qf":
     }
 
     _qf_row = _qf_horizon_rows.get(_qf_horizon)
-    if (_qf_row is None
-            or not (int(_qf_row.get("window_open_ms") or 0) <= now_ms
-                    < int(_qf_row.get("window_close_ms") or 0))):
-        st.info("No active Turso horizon plan covers the current time. "
-                "The worker will publish the plan at its next scheduled PKT anchor.")
+    if _qf_row is None:
+        st.info("No valid stored plan is available for this horizon yet.")
     else:
+        _qf_plan_covers_now = (
+            int(_qf_row.get("window_open_ms") or 0) <= now_ms
+            < int(_qf_row.get("window_close_ms") or 0)
+        )
+        if not _qf_plan_covers_now:
+            st.info("The horizon window just rolled over; showing the latest valid stored plan "
+                    "until the worker publishes the next anchored plan.")
         _qf_sim = qf_horizons.json_safe_copy(_qf_row.get("payload") or {})
         _qf_sim["plan_status"] = _qf_row.get("status") or "SCENARIO A ACTIVE"
         _qf_sim["outcome"] = _qf_row.get("outcome")
@@ -1528,8 +1532,10 @@ if screen == "qf":
                 store, _qf_horizon, now_ms)
             if _qf_sim.get("auto_recovery"):
                 panels.render(panels.qf_auto_recovery_notice_html())
-            if "DOUBLE INVALIDATION" in str(_qf_sim["plan_status"]).upper() \
-                    or str(_qf_sim["plan_status"]).upper() == "STAND ASIDE":
+            if ("DOUBLE INVALIDATION" in str(_qf_sim["plan_status"]).upper()
+                    or str(_qf_sim["plan_status"]).upper() == "STAND ASIDE"
+                    or ((_qf_sim.get("outcome") or {}).get("double_invalidated")
+                        and str(_qf_sim["plan_status"]).upper() == "INVALIDATED")):
                 st.error("Both locked scenarios failed. The stored plan is in stand-aside state.")
 
             _qf_frame_tf = {

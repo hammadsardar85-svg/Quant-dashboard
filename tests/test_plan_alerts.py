@@ -33,10 +33,10 @@ def flow(ratios):
                          "buy": [r * 100 for r in ratios], "sell": [100.0] * len(ratios)})
 
 
-def steps(path, ratios=None, now=None, plan=PLAN):
+def steps(path, ratios=None, now=None, plan=PLAN, price_now=83_000.0):
     f = fine(path)
     flows = {"1h": flow(ratios)} if ratios is not None else None
-    return pa.replay(plan, T0, {"15m": f, "1h": hourly(f)}, flows, now or T0 + 48 * H, 83_000.0)
+    return pa.replay(plan, T0, {"15m": f, "1h": hourly(f)}, flows, now or T0 + 48 * H, price_now)
 
 
 UP = [(83600, 83400, 83450)] * 4            # hour 0: into the zone, closing inside it
@@ -124,13 +124,34 @@ def test_a_long_plan_mirrors_it():
     plan = {"side": "LONG", "zone_low": 80000, "zone_high": 80400, "confirm_timeframe": "1h", "confirm_close": 80500,
             "stop": 79500, "targets": [81500, 81000], "expires_hours": 24}
     path = [(80300, 80100, 80200)] * 4 + [(80600, 80200, 80550)] * 4 + [(81100, 80500, 81050)] * 4
-    s = steps(path, plan=plan)
+    s = steps(path, plan=plan, price_now=81_100.0)
     assert [x.name for x in s] == ["watch", "confirmed", "target1"] and "TARGET 1 OF 2 HIT · BTC $81,000" in s[2].headline
     assert s[1].headline.startswith("✅ BUY NOW · BTC $80,550\nA 1-hour candle closed at $80,550, above $80,500.\n")
     assert "Buy only if a 1-hour candle closes above $80,500. Next close: " in s[0].headline
     assert "Forget it if a 1-hour candle closes below $80,000. Stop $79,500 · targets $81,000 / $81,500." in s[0].headline
     assert "the candle low reached $80,100 at " in s[0].headline, "a long is touched from above: the candle low"
-    assert "BTC is now $83,000, back above the zone." in s[0].headline
+    assert "BTC is now $81,100, back above the zone." in s[0].headline
+
+
+@pytest.mark.parametrize(
+    ("side", "price_now", "expected_target"),
+    [("SHORT", 83_100.0, False), ("LONG", 80_300.0, False)],
+)
+def test_target_alert_requires_current_price_to_favor_trade(side, price_now, expected_target):
+    if side == "SHORT":
+        plan = PLAN
+        path = UP + REJECT + FALL
+        ratios = [1.0, 0.8, 0.8]
+    else:
+        plan = {"side": "LONG", "zone_low": 80000, "zone_high": 80400,
+                "confirm_timeframe": "1h", "confirm_close": 80500, "stop": 79500,
+                "targets": [81500, 81000], "expires_hours": 24}
+        path = ([(80300, 80100, 80200)] * 4 + [(80600, 80200, 80550)] * 4
+                + [(81100, 80500, 81050)] * 4)
+        ratios = None
+    result = steps(path, ratios=ratios, plan=plan, price_now=price_now)
+    assert ("target1" in [step.name for step in result]) is expected_target
+    assert all("in your favour" not in step.headline for step in result if step.name.startswith("target"))
 
 
 def test_the_watch_says_where_price_stands_against_the_zone_now():

@@ -159,8 +159,9 @@ P.lines.forEach(l => {
     lineStyle: l.style === 'solid' ? LW.LineStyle.Solid
       : l.style === 'dashed' ? LW.LineStyle.Dashed : LW.LineStyle.Dotted,
     axisLabelVisible: false });
-  if (['invalidation', 'high', 'low', 'range', 'projectedClose', 'exactTarget',
-       'scenarioBTarget', 'spot', 'primaryLiqMagnet'].includes(l.kind) && lastT > P.origin) {
+  if (['invalidation', 'invalidationB', 'high', 'low', 'range', 'projectedClose',
+       'exactTarget', 'reversalZone', 'scenarioBTarget', 'spot', 'primaryLiqMagnet']
+      .includes(l.kind) && lastT > P.origin) {
     const keep = chart.addSeries(LW.LineSeries, { color: 'rgba(0,0,0,0)', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
     keep.setData([{ time: P.origin, value: l.price }, { time: lastT, value: l.price }]);
     if (!badgeSeries) badgeSeries = keep;
@@ -195,7 +196,7 @@ class Box {
   updateAllViews() { this._views.forEach(v => v.update()); }
   paneViews() { return this._views; }
 }
-if (P.projectedOnly) P.boxes.forEach(b => real.attachPrimitive(new Box(b)));
+if (P.projectedOnly) P.boxes.forEach(b => (real || badgeSeries).attachPrimitive(new Box(b)));
 // the "now" anchor: one vertical line, labelled at its head, where the candles end and the forecast begins
 class VLineRenderer {
   constructor(x, color, label) { this._x = x; this._color = color; this._label = label; }

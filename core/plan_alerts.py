@@ -244,6 +244,10 @@ def replay(plan: dict, ts_ms: int, frames: dict, flows: dict | None, now_ms: int
             return steps
         while hit < len(targets) and ((short and r.low <= targets[hit]) or (not short and r.high >= targets[hit])):
             tgt = targets[hit]
+            if (price_now is None
+                    or (short and (price_now >= entry_px or tgt >= entry_px))
+                    or (not short and (price_now <= entry_px or tgt <= entry_px))):
+                break
             hit += 1
             move = (entry_px - tgt) / entry_px * 100 if short else (tgt - entry_px) / entry_px * 100
             nxt = f"Next target {_money(targets[hit])}." if hit < len(targets) else "That was the last target: the plan is done."

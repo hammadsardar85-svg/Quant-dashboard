@@ -100,7 +100,13 @@ def test_worker_cycle_backfills_the_missing_active_hour_mid_hour(monkeypatch):
     assert row is not None
     hour_row = store.qf_horizon_plan("1h", opened)
     assert hour_row is not None and hour_row["status"] in (
-        "SCENARIO A ACTIVE", "SCENARIO B ACTIVE")
+        "SCENARIO A ACTIVE", "SCENARIO B ACTIVE", "SCENARIO A TARGET HIT")
+    if hour_row["status"] == "SCENARIO A TARGET HIT":
+        outcome = hour_row["outcome"]
+        assert hour_row["target_hit_ms"] is not None
+        assert outcome["target_hit"] and outcome["scenario_a_hit"]
+        assert outcome["exact_target_touch_ms"] is not None
+        assert outcome.get("invalidation_a_breached") is not True
     assert hour_row["window_close_ms"] > now_ms
     assert not any("horizon audit" in problem for problem in result.problems), result.problems
     store.close()
@@ -124,7 +130,13 @@ def test_worker_rebuilds_an_unavailable_current_horizon(monkeypatch):
 
     row = store.qf_horizon_plan("1h", opened)
     assert row is not None and row["version"] == 1
-    assert row["status"] == "SCENARIO A ACTIVE" and row["payload"].get("available")
+    assert row["status"] in ("SCENARIO A ACTIVE", "SCENARIO A TARGET HIT")
+    assert row["payload"].get("available")
+    if row["status"] == "SCENARIO A TARGET HIT":
+        assert row["target_hit_ms"] is not None
+        assert row["outcome"]["target_hit"] and row["outcome"]["scenario_a_hit"]
+        assert row["outcome"]["exact_target_touch_ms"] is not None
+        assert row["outcome"].get("invalidation_a_breached") is not True
     assert not any("horizon audit" in problem for problem in result.problems), result.problems
     store.close()
 

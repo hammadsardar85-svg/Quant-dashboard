@@ -185,19 +185,23 @@ realized volatility tier. Each stored result keeps the window identity, original
 projections, realized high/low/close, verdict (`MET`, `MISSED` or `INVALIDATED`) and root cause
 alongside the detailed scorecard.
 
-Closed-window learning is per horizon and only affects later projections: sigma is bounded to 0.85–1.15,
-drift bias to −0.15–+0.15 and velocity elasticity to 0.85–1.15 (neutral default 1.0). Legacy stored
-values are clamped when read or updated. Grading updates status and outcome separately; it does not
-rewrite the locked forecast payload. Any replacement anchor is recorded as a separate version.
+Closed-window learning is per horizon and only affects later projections: sigma calibration is bounded
+to 0.90–1.25, drift bias to −0.08–+0.08 and velocity elasticity to 0.85–1.15 (neutral default 1.0).
+Recent wick breaches decay calibration toward neutral. Realized horizon-return quantiles inform the
+volatility tiers when sufficient history is available. Legacy stored values are clamped when read or
+updated. Grading updates status and outcome separately; it does not rewrite the locked forecast payload.
+Any replacement anchor is recorded as a separate version.
 The daily decision card is saved and graded against the completed hourly candles; its bounded confluence
 weights are informed by prior graded calls. Counter-trend Scenario B levels are displayed with a cap
 from locked weekly/monthly structure or a dealer wall and do not alter the higher-timeframe plan.
 The Quant Forecast worker builds and locks active `1h`, `4h`, `1d`, `1w` and `1M` plans from the
-Gate.io BTC_USDT perpetual feed. The Streamlit forecast view refreshes and reads only the current
-Turso horizon rows; it does not calculate, recalibrate or fall back to the legacy daily-plan schema.
-The `1h` plan contains four projected 15-minute candles. Children inherit locked parent direction,
-gamma regime/scale and signed drift, with bounded invalidations. A double failure is audited and
-re-anchored within the remaining window subject to a per-horizon recalibration cap.
+Gate.io BTC_USDT perpetual feed. The Streamlit forecast view selects the active Turso horizon row and
+falls back to the latest valid plan when a window boundary rolls over. Scenario A target hits require
+the directional target to be reached before invalidation; a touch of the counter-trend entry zone is
+not a target. Daily, weekly and monthly plans remain active through their window close after an
+intrawindow target touch. The `1h` plan contains four projected 15-minute candles. Children inherit
+locked parent direction, gamma regime/scale and velocity context, with bounded invalidations. A double
+failure is audited and re-anchored within the remaining window subject to a per-horizon recalibration cap.
 
 ## SMC and liquidity protocols
 

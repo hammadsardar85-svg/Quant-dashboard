@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from core.qf_audit_team import DRIFT_MAX, DRIFT_MIN
 from core.indicators import garch
 from core.indicators.liquidity import volume_profile
 from core.indicators.volatility import hurst
@@ -194,24 +195,18 @@ def _primary_target_from_bands(sim: dict) -> tuple[float | None, str]:
     if regime == "neutral":
         close = (sim.get("projected_close") or {}).get("price")
         return (float(close) if close is not None else None), "NEUTRAL"
-    level = _active_sigma_level(sim.get("active_sigma_band"))
-    key = "high" if regime == "bullish" else "low"
-    band = {
-        1: sim.get("band68_" + key),
-        2: sim.get("band95_" + key),
-        3: sim.get("band997_" + key),
-    }[level]
-    if not band:
-        band = sim.get("band68_" + key)
-    if not band:
-        fallback = (sim.get("projected_high") if regime == "bullish"
-                    else sim.get("projected_low"))
-        value = fallback.get("price") if isinstance(fallback, dict) else None
-    else:
-        value = band[-1]
+    side = "UP" if regime == "bullish" else "DOWN"
+    endpoint = sim.get("projected_high" if side == "UP" else "projected_low") or {}
+    exact = sim.get("exact_target_price")
+    origin = _finite(sim.get("origin"))
+    exact_is_directional = (
+        exact is not None and origin is not None
+        and (float(exact) > origin if side == "UP" else float(exact) < origin)
+    )
+    value = exact if exact_is_directional else endpoint.get("price")
     if value is None:
-        return None, "UP" if regime == "bullish" else "DOWN"
-    return float(value), "UP" if regime == "bullish" else "DOWN"
+        return None, side
+    return float(value), side
 
 
 def _sync_primary_target(sim: dict) -> None:
@@ -232,8 +227,18 @@ def _sync_primary_target(sim: dict) -> None:
             sim.get("projected_high") if side == "UP"
             else sim.get("projected_low") if side == "DOWN"
             else sim.get("projected_close"))
-        if isinstance(level, dict) and level.get("t_ms") is not None:
-            target["t_ms"] = int(level["t_ms"])
+        origin = _finite(sim.get("origin"))
+        exact = sim.get("exact_target_price")
+        exact_is_directional = (
+            side in ("UP", "DOWN") and exact is not None and origin is not None
+            and (float(exact) > origin if side == "UP" else float(exact) < origin)
+        )
+        target_time = (
+            sim.get("exact_target_time_ms") if exact_is_directional
+            else level.get("t_ms") if isinstance(level, dict) else None
+        )
+        if target_time is not None:
+            target["t_ms"] = int(target_time)
     if target.get("t_ms") is not None:
         target["time_pkt"] = _pkt_time(int(target["t_ms"]), str(sim.get("horizon") or "") in ("1w", "1M"))
     sim["primary_target"] = target
@@ -533,8 +538,48 @@ def _macro_events_in_window(m, now_ms: int, end_ms: int) -> list[dict]:
     return out
 
 
+def _realized_horizon_tier_thresholds(
+        frame: pd.DataFrame, spec: HorizonSpec) -> dict[str, float] | None:
+    closes = frame["close"].astype(float).to_numpy()
+    closes = closes[np.isfinite(closes) & (closes > 0.0)]
+    window_bars = max(
+        2,
+        int(math.ceil(
+            spec.projected_steps * spec.projected_candle_ms / spec.bar_ms)),
+    )
+    returns = np.diff(np.log(closes))
+    if len(returns) < window_bars * 2:
+        return None
+    windows = np.lib.stride_tricks.sliding_window_view(returns, window_bars)
+    realized = np.std(windows, axis=1, ddof=1) * math.sqrt(
+        (365 * DAY_MS) / spec.bar_ms)
+    realized = realized[np.isfinite(realized)]
+    if len(realized) < 16:
+        return None
+    moderate, high, very_high = np.quantile(realized, (0.25, 0.50, 0.75))
+    return {
+        "moderate": float(moderate),
+        "high": float(high),
+        "very_high": float(very_high),
+        "samples": int(len(realized)),
+    }
+
+
 def _plain_volatility_tier(annualized_vol: float | None, sigma: float | None = None,
-                           horizon: str | None = None) -> str:
+                           horizon: str | None = None,
+                           thresholds: dict | None = None) -> str:
+    if annualized_vol is not None and thresholds:
+        moderate = _finite(thresholds.get("moderate"))
+        high = _finite(thresholds.get("high"))
+        very_high = _finite(thresholds.get("very_high"))
+        if moderate is not None and high is not None and very_high is not None:
+            if annualized_vol >= very_high:
+                return "Very High"
+            if annualized_vol >= high:
+                return "High"
+            if annualized_vol >= moderate:
+                return "Moderate"
+            return "Low"
     quiet_hour = horizon in ("1h", "4h")
     very_high = 0.90 if quiet_hour else 0.80
     high = 0.65 if quiet_hour else 0.55
@@ -900,7 +945,8 @@ def volatility_schedule(horizon: str, m, sim: dict, now_ms: int) -> dict:
     spec = HORIZONS[horizon]
     df = _frame(m, horizon)
     tier = sim.get("volatility_tier") or _plain_volatility_tier(
-        _blended_annual_vol(sim, horizon))
+        _blended_annual_vol(sim, horizon), horizon=horizon,
+        thresholds=sim.get("volatility_tier_thresholds"))
     schedule: list[dict] = []
     if horizon in ("1w", "1M"):
         names = ([f"Week {i + 1}" for i in range(len(sim.get("step_sigmas") or []))]
@@ -934,7 +980,9 @@ def volatility_schedule(horizon: str, m, sim: dict, now_ms: int) -> dict:
             blended_ann = _blended_annual_vol(sim, horizon)
             if sigma <= 0 and blended_ann is not None:
                 scaled = blended_ann
-            label = _plain_volatility_tier(scaled, horizon=horizon)
+            label = _plain_volatility_tier(
+                scaled, horizon=horizon,
+                thresholds=sim.get("volatility_tier_thresholds"))
             if horizon == "1w":
                 week_open = int(sim.get("window_open_ms") or window_bounds("1w", now_ms)[0])
                 start = week_open + index * DAY_MS
@@ -1537,7 +1585,7 @@ def _scenario_a_trade_zone(sim: dict, direction: str) -> dict:
     zones = sim.get("trade_zones") or {}
     zone_key = "long_zone" if direction.upper() == "BULLISH" else \
         "short_zone" if direction.upper() == "BEARISH" else None
-    return json_safe_copy(zones.get(zone_key) or {}) if zone_key else {}
+    return json_safe_copy(zones.get(zone_key) or {}) if zone_key else json_safe_copy(zones)
 
 
 def active_scenario_view(sim: dict, status: str,
@@ -2725,22 +2773,32 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     rv_ann = garch_meta.get("rv_ann")
     velocity = _velocity_metrics(df, spec, rv_ann, iv_ann)
     top_down_velocity = {}
-    if horizon == "4h":
-        daily = (higher_tf_context or {}).get("1d") or {}
-        if daily.get("available"):
-            daily_velocity_ratio = float(daily.get("velocity_ratio") or 0.0)
-            local_log_velocity = math.log(max(float(velocity["velocity_ratio"]), 1e-6))
-            daily_log_velocity = math.log(max(daily_velocity_ratio, 1e-6))
-            daily_weight = 0.25 * (1.0 + math.tanh(daily_log_velocity))
-            velocity["velocity_ratio"] = math.exp(
-                (1.0 - daily_weight) * local_log_velocity
-                + daily_weight * daily_log_velocity)
-            top_down_velocity = {
-                "daily_velocity_ratio": daily_velocity_ratio,
-                "daily_velocity_expansion_factor": float(
-                    daily.get("velocity_expansion_factor") or 1.0),
-                "daily_velocity_weight": daily_weight,
-            }
+    velocity_parents = {
+        "1w": ("1M",), "1d": ("1w",), "4h": ("1d",),
+        "1h": ("4h", "1d"),
+    }.get(horizon, ())
+    parent_labels = {"1M": "monthly", "1w": "weekly", "1d": "daily", "4h": "four_hour"}
+    for parent_horizon in velocity_parents:
+        parent = (higher_tf_context or {}).get(parent_horizon) or {}
+        if not parent.get("available"):
+            continue
+        parent_ratio = float(parent.get("velocity_ratio") or 1.0)
+        local_log_velocity = math.log(max(float(velocity["velocity_ratio"]), 1e-6))
+        parent_log_velocity = math.log(max(parent_ratio, 1e-6))
+        parent_weight = 0.25 * (1.0 + math.tanh(parent_log_velocity))
+        velocity["velocity_ratio"] = math.exp(
+            (1.0 - parent_weight) * local_log_velocity
+            + parent_weight * parent_log_velocity)
+        label = parent_labels[parent_horizon]
+        top_down_velocity[f"{label}_velocity_ratio"] = parent_ratio
+        top_down_velocity[f"{label}_velocity_expansion_factor"] = float(
+            parent.get("velocity_expansion_factor") or 1.0)
+        top_down_velocity[f"{label}_velocity_weight"] = parent_weight
+        top_down_velocity[f"{label}_directional_lock"] = (
+            parent.get("directional_lock")
+            or parent.get("directional_regime")
+            or parent.get("velocity_side")
+        )
 
     if iv_ann is not None:
         iv_bar_var = iv_ann ** 2 / ((365 * DAY_MS) / spec.projected_candle_ms)
@@ -2791,7 +2849,7 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     factor_net_score = sum(f["contribution"] for f in factors.values())
     clipped_factor_score = _clip(factor_net_score)
     factor_clip_adjustment = clipped_factor_score - factor_net_score
-    drift_bias_used = _clip(drift_bias_adjustment, -0.15, 0.15)
+    drift_bias_used = _clip(drift_bias_adjustment, DRIFT_MIN, DRIFT_MAX)
     net_score = _clip(clipped_factor_score + drift_bias_used)
     calibration_drift_contribution = net_score - clipped_factor_score
     higher_bias = _higher_bias_direction(higher_tf_context, horizon)
@@ -2817,12 +2875,15 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
             align_score, velocity_elasticity)
     )
     if top_down_velocity:
-        daily_expansion = max(
-            top_down_velocity["daily_velocity_expansion_factor"], 1e-6)
-        daily_weight = top_down_velocity["daily_velocity_weight"]
-        velocity_expansion_factor = math.exp(
-            (1.0 - daily_weight) * math.log(max(velocity_expansion_factor, 1e-6))
-            + daily_weight * math.log(daily_expansion))
+        for parent_horizon in velocity_parents:
+            label = parent_labels[parent_horizon]
+            expansion = top_down_velocity.get(
+                f"{label}_velocity_expansion_factor")
+            weight = top_down_velocity.get(f"{label}_velocity_weight")
+            if expansion is not None and weight is not None:
+                velocity_expansion_factor = math.exp(
+                    (1.0 - weight) * math.log(max(velocity_expansion_factor, 1e-6))
+                    + weight * math.log(max(float(expansion), 1e-6)))
     htf_clamp_adjustment = 0.0
     velocity_drift_adjustment = 0.0
     strong_consensus_override = False
@@ -2831,12 +2892,9 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         locked_parent and _in_htf_reversal_zone(parent_payload, spot))
     if locked_parent and not directional_lock_exempt:
         locked_direction = locked_parent[2]
-        parent_drift = abs(float(parent_payload.get("net_drift") or 0.0))
-        minimum_locked_score = max(DIRECTION_DEADBAND + 0.001, parent_drift)
-        net_score = (
-            max(net_score, minimum_locked_score) if locked_direction == "bullish"
-            else min(net_score, -minimum_locked_score)
-        )
+        locked_magnitude = max(abs(net_score), DIRECTION_DEADBAND + 0.001)
+        locked_magnitude = _clip(locked_magnitude, DIRECTION_DEADBAND + 0.001, 1.0)
+        net_score = locked_magnitude if locked_direction == "bullish" else -locked_magnitude
     regime = _direction_from_drift(net_score)
     primary_side = "UP" if regime == "bullish" else "DOWN" if regime == "bearish" else "NEUTRAL"
     drift = np.zeros(len(sigmas))
@@ -2993,11 +3051,14 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
 
     forecast_vol_ann = math.sqrt(float(np.mean(np.square(sigmas)))) * math.sqrt(
         (365 * DAY_MS) / spec.projected_candle_ms)
-    vol_tier = _plain_volatility_tier(forecast_vol_ann, horizon=horizon)
+    volatility_tier_thresholds = _realized_horizon_tier_thresholds(df, spec)
+    vol_tier = _plain_volatility_tier(
+        forecast_vol_ann, horizon=horizon, thresholds=volatility_tier_thresholds)
     squeeze = _squeeze_tag(gamma, net_score,
                            float(np.mean(sigmas) / max(float(np.std(closes[-min(50, len(closes)):], ddof=1)), 1e-9)))
     schedule_probe = {"rv_ann": rv_ann, "iv_ann": iv_ann, "iv_weight": spec.iv_weight,
                       "volatility_tier": vol_tier,
+                      "volatility_tier_thresholds": volatility_tier_thresholds,
                       "step_sigmas": [float(x) for x in sigmas[:steps]],
                       "step_timestamps": [int(x) for x in path_times],
                       "projected_high": {"price": round(projected_high, 2), "t_ms": hi_t},
@@ -3186,7 +3247,9 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         "iv_skew": iv_skew,
         "iv_rv_spread": iv_rv_spread,
         "volatility_regime": _regime(iv_ann, rv_ann, iv_skew),
+        "forecast_vol_ann": forecast_vol_ann,
         "volatility_tier": vol_tier,
+        "volatility_tier_thresholds": volatility_tier_thresholds,
         "plain_volatility": vol_tier,
         "squeeze_state": squeeze,
         "jump_diffusion_triggered": bool(jump_trigger),

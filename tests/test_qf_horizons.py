@@ -1776,7 +1776,8 @@ def test_live_follow_through_discounts_prior_directional_bias_penalty():
 
 
 def test_active_existing_horizons_keep_locked_levels_and_only_update_live_marker(monkeypatch):
-    now = 1_700_100_000_000
+    daily_open, _ = qf_horizons.window_bounds("1d", 1_700_100_000_000)
+    now = daily_open + 12 * HOUR
     market = _market()
     market.spot.last = 80.0
     existing = {}
@@ -1824,8 +1825,6 @@ def test_active_existing_horizons_keep_locked_levels_and_only_update_live_marker
         qf_horizons, "build_horizon",
         lambda *_args, **_kwargs: pytest.fail("persisted horizons must not be reprojected"))
     monkeypatch.setattr(qf_horizons, "_reconcile_horizon_bundle", lambda *_args, **_kwargs: None)
-    daily_open, _ = qf_horizons.window_bounds("1d", now)
-    now = daily_open + 12 * HOUR
     bundle = qf_horizons.build_horizon_bundle(
         market, now, existing_horizons=existing)
     daily = bundle["1d"]
@@ -2111,14 +2110,18 @@ def test_each_horizon_tab_renders_its_own_decision_card():
         assert sim["decision_card"]["overall_bias"].lower().replace(
             "-bound", "") in card.lower()
         assert sim["decision_card"]["active_scenario"] in card
-        assert "Locked Target" in card and "Safe Zone" in card
+        assert "Final Destination" in card and "Safe Zone" in card
         assert "Hard Invalidation / Danger" in card
-        assert "HTF bridge" in card and "Trade directive" in card
+        assert "HTF bridge" in card and "Final destination:" in card
+        assert "Trade directive" not in card
+        assert "No active trade" not in card
     assert "Window ·" in panels.qf_horizon_decision_html(bundle["1w"])
     assert " PKT → " in panels.qf_horizon_decision_html(bundle["1M"])
 
 
 def test_decision_card_prefers_locked_card_and_falls_back_to_legacy_active_view():
+    from pathlib import Path
+
     now_ms = 1_700_100_000_000
     opened, closed = qf_horizons.window_bounds("4h", now_ms)
     sim = {
@@ -2161,15 +2164,25 @@ def test_decision_card_prefers_locked_card_and_falls_back_to_legacy_active_view(
     assert "4H DECISION" in rendered
     assert "Bearish" in rendered and "Scenario A" in rendered
     assert "$123.45" in rendered and "$99.00" not in rendered
+    assert f"by {qf_horizons._pkt_time(closed)}" in rendered
     assert "COUNTER-TREND MOVE INSIDE LOCKED HTF" in rendered
-    assert "Wait for rejection at the locked short zone." in rendered
+    assert "Final destination:" in rendered
+    assert "Trade directive" not in rendered
+    assert "Wait for rejection at the locked short zone." not in rendered
 
     legacy = dict(sim)
     legacy.pop("decision_card")
     legacy_rendered = panels.qf_horizon_decision_html(legacy, now_ms=now_ms)
-    assert "Fallback active-view directive." in legacy_rendered
+    assert "Final destination:" in legacy_rendered
+    assert "Trade directive" not in legacy_rendered
+    assert "Fallback active-view directive." not in legacy_rendered
     assert "FALLBACK HTF CLASSIFICATION" in legacy_rendered
     assert "$99.00" in legacy_rendered
+    assert f"by {qf_horizons._pkt_time(closed)}" in legacy_rendered
+    app_source = (Path(__file__).resolve().parents[1] / "app.py").read_text(
+        encoding="utf-8")
+    assert "This plan does not cover the current time." not in app_source
+    assert "Showing the latest stored" not in app_source
 
 
 def test_1d_decision_card_uses_locked_turso_target_and_invalidation():
@@ -2595,12 +2608,22 @@ def test_active_4h_uses_own_path_without_mutating_daily_projection():
     daily_candles_before = qf_horizons.json_safe_copy(daily["projected_candles"])
     four_hour = qf_horizons.build_horizon(
         "4h", m, now, higher_tf_context={"1d": daily})
-    bundle = {"1d": daily, "4h": four_hour}
+    original_daily = qf_horizons.json_safe_copy(daily["projected_candles"])
+    bundle = qf_horizons.align_live_horizon_bundle(
+        {"1d": daily, "4h": four_hour}, now)
+    daily = bundle["1d"]
+    four_hour = bundle["4h"]
 
-    qf_horizons._reconcile_horizon_bundle(bundle, now)
-
-    assert daily["projected_candles"] == daily_candles_before
-    assert four_hour["projected_candles"][-1]["close"] != daily_candle["close"]
+    assert daily["projected_candles"] == original_daily == daily_candles_before
+    aligned = [
+        candle for candle in four_hour["projected_candles"]
+        if block_open < int(candle.get("end_ms") or candle.get("timestamp_ms") or 0)
+        <= block_close
+    ]
+    assert aligned[0]["open"] == daily_candle["open"]
+    assert aligned[-1]["close"] == daily_candle["close"]
+    assert max(candle["high"] for candle in aligned) == daily_candle["high"]
+    assert min(candle["low"] for candle in aligned) == daily_candle["low"]
     assert four_hour["projected_close"]["price"] == \
         four_hour["projected_candles"][-1]["close"]
     assert all(four_hour["projected_candles"][index]["open"] ==
@@ -2705,6 +2728,125 @@ def test_horizon_anchors_follow_the_exact_pkt_windows():
     assert datetime.fromtimestamp((daily_open + 5 * HOUR) / 1000, timezone.utc).hour == 5
     assert datetime.fromtimestamp((weekly_open + 5 * HOUR) / 1000, timezone.utc).weekday() == 0
     assert datetime.fromtimestamp((monthly_open + 5 * HOUR) / 1000, timezone.utc).day == 1
+
+
+def test_live_horizon_windows_and_projection_steps_at_1942_pkt():
+    from datetime import datetime, timezone
+
+    now_ms = int(datetime(2026, 12, 16, 14, 42, tzinfo=timezone.utc).timestamp() * 1000)
+    bundle = qf_horizons.build_horizon_bundle(_market(), now_ms)
+    expected = {
+        "1h": (datetime(2026, 12, 16, 14, tzinfo=timezone.utc),
+               datetime(2026, 12, 16, 15, tzinfo=timezone.utc)),
+        "4h": (datetime(2026, 12, 16, 12, tzinfo=timezone.utc),
+               datetime(2026, 12, 16, 16, tzinfo=timezone.utc)),
+        "1d": (datetime(2026, 12, 16, 0, tzinfo=timezone.utc),
+               datetime(2026, 12, 17, 0, tzinfo=timezone.utc)),
+    }
+    for horizon, (start, end) in expected.items():
+        opened, closed = qf_horizons.window_bounds(horizon, now_ms)
+        assert opened == int(start.timestamp() * 1000)
+        assert closed == int(end.timestamp() * 1000)
+        assert opened <= now_ms < closed
+        assert bundle[horizon]["window_open_ms"] == opened
+        assert bundle[horizon]["window_close_ms"] == closed
+
+    assert [row["step"] for row in bundle["1h"]["step_breakdown"]] == [
+        "19:00 PKT–19:15 PKT", "19:15 PKT–19:30 PKT",
+        "19:30 PKT–19:45 PKT", "19:45 PKT–20:00 PKT",
+    ]
+    assert [row["step"] for row in bundle["4h"]["step_breakdown"]] == [
+        "H1 · 18:00 PKT", "H2 · 19:00 PKT",
+        "H3 · 20:00 PKT", "H4 · 21:00 PKT",
+    ]
+    assert [row["step"] for row in bundle["1d"]["step_breakdown"]] == [
+        "05:00–09:00 PKT", "09:00–13:00 PKT", "13:00–17:00 PKT",
+        "17:00–21:00 PKT", "21:00–01:00 PKT", "01:00–05:00 PKT",
+    ]
+
+
+def test_stale_stored_plan_is_rebuilt_for_the_live_window(monkeypatch):
+    now_ms = 1_800_000_000_000
+    old_open, old_close = qf_horizons.window_bounds("1d", now_ms - DAY)
+    stale = {
+        "available": True,
+        "horizon": "1d",
+        "window_open_ms": old_open,
+        "window_close_ms": old_close,
+        "stale_marker": True,
+    }
+    rebuilt_horizons = []
+
+    def build_current(horizon, _market, current_ms, **_kwargs):
+        rebuilt_horizons.append(horizon)
+        opened, closed = qf_horizons.window_bounds(horizon, current_ms)
+        return {
+            "available": False,
+            "horizon": horizon,
+            "window_open_ms": opened,
+            "window_close_ms": closed,
+            "rebuilt": True,
+        }
+
+    monkeypatch.setattr(qf_horizons, "build_horizon", build_current)
+    bundle = qf_horizons.build_horizon_bundle(
+        _market(), now_ms, existing_horizons={"1d": stale})
+
+    expected_open, expected_close = qf_horizons.window_bounds("1d", now_ms)
+    assert "1d" in rebuilt_horizons
+    assert bundle["1d"]["window_open_ms"] == expected_open
+    assert bundle["1d"]["window_close_ms"] == expected_close
+    assert bundle["1d"]["rebuilt"] is True
+    assert "stale_marker" not in bundle["1d"]
+
+
+def test_live_bundle_aligns_nested_1h_4h_and_1d_projection_envelopes():
+    from datetime import datetime, timezone
+
+    now_ms = int(datetime(2026, 12, 16, 14, 42, tzinfo=timezone.utc).timestamp() * 1000)
+    market = _market()
+    bundle = qf_horizons.align_live_horizon_bundle(
+        qf_horizons.build_horizon_bundle(market, now_ms), now_ms)
+    current_spot = round(float(market.spot.last), 2)
+
+    assert {(bundle[h]["origin_ms"], bundle[h]["origin_price"])
+            for h in ("1h", "4h", "1d")} == {(now_ms, current_spot)}
+
+    daily_open, daily_close = qf_horizons.window_bounds("4h", now_ms)
+    daily_block = next(
+        candle for candle in bundle["1d"]["projected_candles"]
+        if int(candle["timestamp_ms"]) == daily_open
+        and int(candle["end_ms"]) == daily_close
+    )
+    four_hour_candles = [
+        candle for candle in bundle["4h"]["projected_candles"]
+        if daily_open < int(candle.get("end_ms") or candle.get("timestamp_ms") or 0)
+        <= daily_close
+    ]
+    assert len(four_hour_candles) == 4
+    assert four_hour_candles[0]["open"] == daily_block["open"]
+    assert four_hour_candles[-1]["close"] == daily_block["close"]
+    assert max(candle["high"] for candle in four_hour_candles) == daily_block["high"]
+    assert min(candle["low"] for candle in four_hour_candles) == daily_block["low"]
+
+    hour_open, hour_close = qf_horizons.window_bounds("1h", now_ms)
+    hourly_block = next(
+        candle for candle in bundle["4h"]["projected_candles"]
+        if int(candle.get("end_ms") or candle.get("timestamp_ms") or 0) == hour_close
+    )
+    quarter_hour_candles = [
+        candle for candle in bundle["1h"]["projected_candles"]
+        if hour_open < int(candle.get("end_ms") or candle.get("timestamp_ms") or 0)
+        <= hour_close
+    ]
+    assert len(quarter_hour_candles) == 4
+    assert quarter_hour_candles[0]["open"] == hourly_block["open"]
+    assert quarter_hour_candles[-1]["close"] == hourly_block["close"]
+    assert max(candle["high"] for candle in quarter_hour_candles) == hourly_block["high"]
+    assert min(candle["low"] for candle in quarter_hour_candles) == hourly_block["low"]
+    for horizon in ("1h", "4h", "1d"):
+        assert bundle[horizon]["decision_card"]["target_price"] == \
+            bundle[horizon]["exact_target_price"]
 
 
 def test_legacy_daily_horizon_anchor_is_not_rewritten_mid_window():

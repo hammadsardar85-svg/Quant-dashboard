@@ -3574,7 +3574,6 @@ def qf_horizon_decision_html(sim: dict, now_ms: int | None = None) -> str:
     if safe_price is None:
         safe_price = danger_price
     bridge = card.get("higher_tf_bridge") or active.get("higher_tf_bridge") or {}
-    trade_zone = card.get("trade_zone") or active.get("trade_zone") or {}
     open_ms = int(card.get("window_open_ms") or sim.get("window_open_ms") or 0)
     close_ms = int(card.get("window_close_ms") or sim.get("window_close_ms") or 0)
     target_time_ms = (
@@ -3611,14 +3610,15 @@ def qf_horizon_decision_html(sim: dict, now_ms: int | None = None) -> str:
     classification = str(
         bridge.get("classification") or sim.get("higher_tf_alignment")
         or "Higher-timeframe bridge unavailable")
-    directive = str(
-        trade_zone.get("directive") or "No active trade-zone directive is locked.")
+    destination = (
+        f"{money(target_price)} by {html.escape(target_time)}"
+        if target_price is not None else "unavailable")
     body = (
         f"<div class='ti-tags'>{chip(title.upper(), 'accent')}"
         f"{chip(bias, bias_tone)}{chip(scenario, sc_tone)}"
         f"<span class='muted'>Window · {html.escape(window)}</span></div>"
         "<div class='ti-grid3'>"
-        + _kv("Locked Target", target_value)
+        + _kv("Final Destination", target_value)
         + _kv("Safe Zone",
              f"{html.escape(str(safe_side or '—'))} {money(safe_price)}"
              if safe_price is not None else "—", "up")
@@ -3627,8 +3627,8 @@ def qf_horizon_decision_html(sim: dict, now_ms: int | None = None) -> str:
              if danger_price is not None else "—", "down")
         + "</div>"
         + f"<p class='ti-wire-line'><strong>HTF bridge:</strong> "
-        f"{html.escape(classification)} · <strong>Trade directive:</strong> "
-        f"{html.escape(directive)}</p>"
+        f"{html.escape(classification)} · <strong>Final destination:</strong> "
+        f"{destination}</p>"
     )
     return card_html(title, body, bias_tone)
 

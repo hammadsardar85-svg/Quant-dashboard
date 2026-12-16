@@ -150,7 +150,9 @@ def test_quant_forecast_view_reads_only_current_turso_horizon_rows():
     assert "store.qf_horizon_plans" in qf_view
     assert "limit=100" in qf_view
     assert "limit=10000" not in qf_view
-    assert "int(_qf_row.get(\"window_open_ms\") or 0) <= now_ms" in qf_view
+    assert "int(_existing_row.get(\"window_open_ms\") or 0) <= now_ms" in qf_view
+    assert "align_live_horizon_bundle" in qf_view
+    assert "This plan does not cover the current time." not in qf_view
     assert "load_daily_plan_window" not in qf_view
     assert "qf.align_plan_to_horizon" not in qf_view
     assert "cache_data" not in qf_view
@@ -460,7 +462,8 @@ def test_quant_forecast_horizon_switch_keeps_the_top_level_screen(app):
         assert not at.exception, [e.value for e in at.exception]
         assert at.radio(key="screen").value == "qf"
         assert at.button_group(key="qf_horizon").value == horizon
-    assert any("No displayable stored plan is available" in item.value for item in at.info)
+    assert any("No current" in item.value and "forecast levels" in item.value
+               for item in at.warning)
 
 
 def test_missing_quant_forecast_row_renders_notice_and_downstream_content(app, monkeypatch):
@@ -469,11 +472,12 @@ def test_missing_quant_forecast_row_renders_notice_and_downstream_content(app, m
     at = visit(app, "qf")
 
     assert not at.exception, [e.value for e in at.exception]
-    assert any("No displayable stored plan is available" in item.value for item in at.info)
+    assert any("No current" in item.value and "forecast levels" in item.value
+               for item in at.warning)
     assert any("The ledger persists in SQLite" in item.value for item in at.caption)
 
 
-def test_qf_falls_back_to_latest_window_and_renders_without_perp_context(app, monkeypatch):
+def test_qf_does_not_render_a_stale_window_without_live_market_data(app, monkeypatch):
     from core import qf_horizons
     from ui import charts
 
@@ -516,11 +520,55 @@ def test_qf_falls_back_to_latest_window_and_renders_without_perp_context(app, mo
     at = visit(app, "qf")
 
     assert not at.exception, [error.value for error in at.exception]
-    assert len(calls) == 2
-    assert any("latest stored 1d plan" in item.value and "CLOSED" in item.value
-               and "UTC" in item.value and "PKT" in item.value for item in at.info)
-    assert any("Historical" in item.value and "candles" in item.value
-               for item in at.caption)
+    assert not calls
+    assert any("No current 1d forecast levels" in item.value for item in at.warning)
+    assert not any("latest stored 1d plan" in item.value for item in at.info)
+
+
+def test_qf_refreshes_stale_plan_into_a_live_bundle(app, monkeypatch):
+    from core import qf_horizons
+
+    now_ms = int(time.time() * 1000)
+    window_open, window_close = qf_horizons.window_bounds("1d", now_ms - 86_400_000)
+    stale_row = {
+        "id": 33,
+        "horizon": "1d",
+        "window_open_ms": window_open,
+        "window_close_ms": window_close,
+        "status": "CLOSED",
+        "payload": {"available": True, "horizon": "1d", "exact_target_price": 80_000.0},
+    }
+    calls = []
+
+    def build_live(_market, current_ms, existing_horizons=None, store=None):
+        calls.append((current_ms, existing_horizons))
+        return {
+            horizon: {
+                "available": False,
+                "horizon": horizon,
+                "window_open_ms": qf_horizons.window_bounds(horizon, current_ms)[0],
+                "window_close_ms": qf_horizons.window_bounds(horizon, current_ms)[1],
+            }
+            for horizon in ("1h", "4h", "1d", "1w", "1M")
+        }
+
+    monkeypatch.setattr(
+        Store, "qf_horizon_plans",
+        lambda _store, horizon=None, limit=100: [stale_row] if horizon == "1d" else [],
+    )
+    monkeypatch.setattr(qf_horizons, "has_perp_market_data", lambda _market: True)
+    monkeypatch.setattr(qf_horizons, "build_horizon_bundle", build_live)
+    monkeypatch.setattr(
+        qf_horizons, "align_live_horizon_bundle", lambda bundle, _now_ms: bundle)
+
+    at = visit(app, "qf")
+
+    assert not at.exception, [error.value for error in at.exception]
+    assert len(calls) == 1
+    refreshed_at, existing_horizons = calls[0]
+    assert refreshed_at > window_close
+    assert "1d" not in existing_horizons
+    assert any("No current 1d forecast levels" in item.value for item in at.warning)
 
 
 def test_incomplete_1h_projection_does_not_hide_stored_levels(app, monkeypatch):
@@ -575,7 +623,7 @@ def test_incomplete_1h_projection_does_not_hide_stored_levels(app, monkeypatch):
 
 
 def test_quant_forecast_page_is_read_only(app, monkeypatch):
-    from core import qf_horizons, qf_selfaudit
+    from core import qf_selfaudit
 
     def reject_write(*_args, **_kwargs):
         pytest.fail("the QF dashboard must not generate or mutate plans")
@@ -589,8 +637,7 @@ def test_quant_forecast_page_is_read_only(app, monkeypatch):
         "score_qf_plan",
     ):
         monkeypatch.setattr(Store, method, reject_write)
-    monkeypatch.setattr(
-        qf_horizons, "build_horizon_bundle", reject_write)
+    monkeypatch.setattr(Store, "qf_horizon_plans", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(
         qf_selfaudit, "persist_and_grade", reject_write)
     monkeypatch.setattr(

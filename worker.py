@@ -28,6 +28,10 @@ import signal
 import sys
 import time
 
+from core.framework_lock import verify_framework_lock
+
+verify_framework_lock()
+
 from core import pipeline
 from core.config import CATEGORIES
 from core.data.market import _offline, fetch_all
@@ -56,6 +60,7 @@ def open_store() -> Store:
 
 def one_pass(store: Store, now_ms: int | None = None, market=None) -> pipeline.PassResult:
     """Run one complete worker pass."""
+    verify_framework_lock()
     m = market if market is not None else asyncio.run(fetch_all())
     now = now_ms if now_ms is not None else int(time.time() * 1000)
     from core import qf_horizons
@@ -152,6 +157,7 @@ def _on_signal(signum, _frame):
 
 
 def main(argv=None) -> int:
+    verify_framework_lock()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--once", action="store_true", help="run one pass and exit")
     args = ap.parse_args(argv)

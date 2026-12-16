@@ -1,0 +1,8 @@
+{
+  "combined_sha256": "1129b11a8a23feb308ad55e00ecc58fc328b5adf253fdc643b51a69b91763b0b",
+  "files": {
+    "core/qf_horizons.py": "9ee8d8c3e1d74c8e8168d54f9cfed52fdba9eab4be6de98ad3ef72f13a4e939c",
+    "core/quant_forecast.py": "8d3cb2b4d85937c549ba6fc716b655890fb94309937d96f2cb648eb0c037dee2"
+  },
+  "version": 1
+}

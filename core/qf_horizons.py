@@ -211,7 +211,8 @@ def _primary_target_from_bands(sim: dict) -> tuple[float | None, str]:
 
 def _sync_primary_target(sim: dict) -> None:
     price, side = _primary_target_from_bands(sim)
-    if str(sim.get("horizon") or "") == "1h" and side in ("UP", "DOWN"):
+    endpoint_horizons = ("1h", "4h", "1w", "1M")
+    if str(sim.get("horizon") or "") in endpoint_horizons and side in ("UP", "DOWN"):
         level = sim.get("projected_high" if side == "UP" else "projected_low") or {}
         if level.get("price") is not None:
             price = float(level["price"])
@@ -233,6 +234,8 @@ def _sync_primary_target(sim: dict) -> None:
             side in ("UP", "DOWN") and exact is not None and origin is not None
             and (float(exact) > origin if side == "UP" else float(exact) < origin)
         )
+        if str(sim.get("horizon") or "") in ("4h", "1w", "1M"):
+            exact_is_directional = False
         target_time = (
             sim.get("exact_target_time_ms") if exact_is_directional
             else level.get("t_ms") if isinstance(level, dict) else None
@@ -242,6 +245,22 @@ def _sync_primary_target(sim: dict) -> None:
     if target.get("t_ms") is not None:
         target["time_pkt"] = _pkt_time(int(target["t_ms"]), str(sim.get("horizon") or "") in ("1w", "1M"))
     sim["primary_target"] = target
+
+
+def _sync_secondary_target(sim: dict) -> None:
+    sequence = sim.get("path_sequence") or {}
+    secondary = dict(sequence.get("second_target") or {})
+    if (str(sim.get("horizon") or "") in ("1w", "1M")
+            and str(sim.get("directional_regime") or "").lower() == "bearish"):
+        high = sim.get("projected_high") or {}
+        if high.get("price") is not None:
+            secondary = {
+                "name": "projected_high",
+                **high,
+                "time_pkt": _pkt_time(int(high["t_ms"]), include_date=True)
+                if high.get("t_ms") is not None else "—",
+            }
+    sim["secondary_target"] = secondary
 
 
 def candle_open_ms(horizon: str, now_ms: int) -> int:
@@ -539,20 +558,22 @@ def _macro_events_in_window(m, now_ms: int, end_ms: int) -> list[dict]:
 
 
 def _realized_horizon_tier_thresholds(
-        frame: pd.DataFrame, spec: HorizonSpec) -> dict[str, float] | None:
+        frame: pd.DataFrame, spec: HorizonSpec,
+        bar_ms: int | None = None) -> dict[str, float] | None:
     closes = frame["close"].astype(float).to_numpy()
     closes = closes[np.isfinite(closes) & (closes > 0.0)]
+    interval_ms = int(bar_ms or spec.bar_ms)
     window_bars = max(
         2,
         int(math.ceil(
-            spec.projected_steps * spec.projected_candle_ms / spec.bar_ms)),
+            spec.projected_steps * spec.projected_candle_ms / interval_ms)),
     )
     returns = np.diff(np.log(closes))
     if len(returns) < window_bars * 2:
         return None
     windows = np.lib.stride_tricks.sliding_window_view(returns, window_bars)
     realized = np.std(windows, axis=1, ddof=1) * math.sqrt(
-        (365 * DAY_MS) / spec.bar_ms)
+        (365 * DAY_MS) / interval_ms)
     realized = realized[np.isfinite(realized)]
     if len(realized) < 16:
         return None
@@ -1273,7 +1294,7 @@ def _weekly_velocity_blocks(sim: dict, now_ms: int) -> list[dict]:
 
 
 def _structural_zones(m, horizon: str, spot: float, range_width: float) -> dict:
-    timeframe = "1d" if horizon in ("4h", "1d") else horizon
+    timeframe = "1d" if horizon == "1d" else horizon
     frames = getattr(getattr(m, "spot", None), "frames", None) or {}
     frame = frames.get(timeframe)
     if frame is None or frame.empty or not {"high", "low"}.issubset(frame.columns):
@@ -1555,7 +1576,15 @@ def _horizon_decision_card(sim: dict, active_view: dict) -> dict:
     horizon = str(sim.get("horizon") or "")
     direction = str(active_view.get("direction") or "RANGE").upper()
     status = str(active_view.get("status") or "SCENARIO A ACTIVE")
-    target = (active_view.get("target") or {}).get("price")
+    target_view = active_view.get("target") or {}
+    target = target_view.get("price")
+    target_time_ms = target_view.get("t_ms") or sim.get("exact_target_time_ms")
+    target_time_pkt = target_view.get("time_pkt")
+    if not target_time_pkt and target_time_ms:
+        target_time_pkt = _pkt_time(
+            int(target_time_ms), horizon in ("1w", "1M"))
+    if not target_time_pkt:
+        target_time_pkt = sim.get("exact_target_time_pkt")
     invalidation = active_view.get("invalidation") or {}
     side, danger = next(iter(invalidation.items()), (None, None))
     safe_side = "above" if side == "below" else "below" if side == "above" else None
@@ -1569,6 +1598,8 @@ def _horizon_decision_card(sim: dict, active_view: dict) -> dict:
         "window_open_ms": sim.get("window_open_ms"),
         "window_close_ms": sim.get("window_close_ms"),
         "target_price": target,
+        "target_time_ms": target_time_ms,
+        "target_time_pkt": target_time_pkt,
         "safe_direction": safe_side,
         "safe_price": danger,
         "danger_direction": side,
@@ -1984,7 +2015,7 @@ def _reconcile_horizon_bundle(bundle: dict[str, dict], now_ms: int,
                 close, str(sim.get("horizon") or "4h"),
                 sim.get("primary_target_side") or sim.get("velocity_side"))
             _sync_primary_target(sim)
-            sim["secondary_target"] = dict(sim["path_sequence"]["second_target"])
+            _sync_secondary_target(sim)
             if str(sim.get("horizon") or "") in (newly_built or set()):
                 _precommit_scenarios(sim)
                 if sim.get("horizon") == "1w":
@@ -2330,7 +2361,7 @@ def _live_forward_overlay(initial: dict, forward: dict, horizon: str,
         original["projected_high"], original["projected_low"], projected_close,
         horizon, original.get("primary_target_side") or original.get("velocity_side"))
     _sync_primary_target(original)
-    original["secondary_target"] = dict(original["path_sequence"]["second_target"])
+    _sync_secondary_target(original)
     for key, value in locked_levels.items():
         original[key] = value
     original["live_origin"] = round(spot, 2)
@@ -2428,7 +2459,7 @@ def build_horizon_bundle(m, now_ms: int, daily_plan: dict | None = None,
                 sim.get("projected_high") or {}, sim.get("projected_low") or {}, previous,
                 horizon, sim.get("primary_target_side") or sim.get("velocity_side"))
             sim["primary_target"] = dict(sim["path_sequence"]["first_target"])
-            sim["secondary_target"] = dict(sim["path_sequence"]["second_target"])
+            _sync_secondary_target(sim)
         sim["three_line_directive"] = _three_line_directive(sim)
     _reconcile_horizon_bundle(bundle, now_ms, newly_built)
     for horizon in ("1M", "1w", "1d", "4h", "1h"):
@@ -2807,7 +2838,8 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
             for s in sigmas
         ]
 
-    gamma = _perp_adjusted_gamma(m, spec.gamma_desk)
+    gamma_desk = "intraday" if horizon == "4h" else spec.gamma_desk
+    gamma = _perp_adjusted_gamma(m, gamma_desk)
     locked_parent = _nearest_locked_parent(horizon, higher_tf_context)
     parent_payload = locked_parent[1] if locked_parent else {}
     inherited_gamma_regime = parent_payload.get("gamma_regime")
@@ -3053,7 +3085,15 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
 
     forecast_vol_ann = math.sqrt(float(np.mean(np.square(sigmas)))) * math.sqrt(
         (365 * DAY_MS) / spec.projected_candle_ms)
-    volatility_tier_thresholds = _realized_horizon_tier_thresholds(df, spec)
+    tier_frame = df
+    tier_bar_ms = spec.bar_ms
+    if horizon == "4h":
+        hourly = (getattr(getattr(m, "spot", None), "frames", None) or {}).get("1h")
+        if hourly is not None and not hourly.empty:
+            tier_frame = hourly
+            tier_bar_ms = HOUR_MS
+    volatility_tier_thresholds = _realized_horizon_tier_thresholds(
+        tier_frame, spec, bar_ms=tier_bar_ms)
     vol_tier = _plain_volatility_tier(
         forecast_vol_ann, horizon=horizon, thresholds=volatility_tier_thresholds)
     squeeze = _squeeze_tag(gamma, net_score,
@@ -3428,7 +3468,7 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         result["projected_high"], result["projected_low"], final_close, horizon,
         result["primary_target_side"])
     _sync_primary_target(result)
-    result["secondary_target"] = dict(result["path_sequence"]["second_target"])
+    _sync_secondary_target(result)
     result["trade_zones"] = _trade_zones(
         result["projected_high"], result["projected_low"], invalidation,
         float(end_high68 - end_low68))

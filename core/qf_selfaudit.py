@@ -150,7 +150,8 @@ def _persist_qf_grade(store, *, source: str, horizon: str, window_open_ms: int,
     inserted = (store.put_qf_selfaudit(source, horizon, window_open_ms, version,
                                        created_ms, outcome, lesson)
                 if store is not None else True)
-    if inserted:
+    from core.framework_lock import calibration_mutations_enabled
+    if inserted and calibration_mutations_enabled():
         record_audit_lesson(summary=lesson, root_cause=lesson, hit=hit, path=memory_path)
 
 
@@ -408,6 +409,8 @@ def self_audit(row: dict, persist: bool = True, memory_path: Path | None = None,
                store=None) -> dict | None:
     """The audit of one scored morning plan, or None when both levels landed inside tolerance or the day
     was not scored."""
+    from core.framework_lock import verify_framework_lock
+    verify_framework_lock()
     plan, o = row.get("payload") or {}, row.get("outcome") or {}
     if not o.get("scored") or plan.get("regime") == "locked" or not plan.get("projected_high"):
         return None
@@ -1016,6 +1019,8 @@ def recompute_qf_calibration_state(store, now_ms: int | None = None) -> dict[str
     """Rebuild horizon calibration solely from valid, scored horizon audit outcomes."""
     if store is None:
         raise ValueError("A persistent store is required to recompute calibration.")
+    from core.framework_lock import calibration_mutations_enabled
+    write_calibration = calibration_mutations_enabled()
     from core import qf_horizons
 
     updated_ms = int(now_ms if now_ms is not None else time.time_ns() // 1_000_000)
@@ -1054,7 +1059,7 @@ def recompute_qf_calibration_state(store, now_ms: int | None = None) -> dict[str
                 sigma_multiplier, drift_bias_adjustment, velocity_elasticity)
             and prior.get("rectification_summary") == summary
         )
-        if not same:
+        if not same and write_calibration:
             store.put_qf_calibration_state(
                 horizon, factor_multipliers, sigma_multiplier,
                 drift_bias_adjustment, updated_ms, summary,
@@ -1340,11 +1345,8 @@ def ensure_horizon_plan(store, m, horizon: str, now_ms: int,
     if store is not None:
         previous = store.qf_horizon_plan(horizon, open_ms)
         if previous is not None:
-            status = str(previous.get("status") or "").upper()
             previous_available = (previous.get("payload") or {}).get("available") is not False
-            if previous_available and status in ("SCENARIO A ACTIVE", "SCENARIO B ACTIVE"):
-                return previous
-            if previous_available and (horizon in ("1w", "1M") or status != "SUPERSEDED"):
+            if previous_available:
                 return previous
     if not open_ms <= int(now_ms) < close_ms:
         return previous
@@ -1488,6 +1490,15 @@ def _recover_double_invalidated_plan(store, m, row: dict, postmortem: dict,
     )
     store.put_qf_selfaudit(
         "horizon_double", horizon, open_ms, version, now_ms, postmortem, lesson)
+    from core.framework_lock import calibration_mutations_enabled
+    if not calibration_mutations_enabled():
+        if not store.update_qf_horizon_plan(
+                row["id"], "STAND ASIDE", now_ms,
+                {"state": "STAND ASIDE", "auto_recalibration": "disabled; audit only"},
+                score=True):
+            raise RuntimeError(f"Could not persist {horizon} stand-aside state.")
+        return store.qf_horizon_plan(horizon, open_ms) or row
+
     record_audit_lesson(
         summary=lesson,
         root_cause=str(postmortem.get("root_cause") or "DOUBLE INVALIDATION"),
@@ -1543,6 +1554,8 @@ def recalibrate_horizon_anchors_once(store, m, now_ms: int,
     """Create new, versioned active anchors for the current 1h/4h/1d windows on explicit force."""
     if not force:
         raise RuntimeError("QF anchors are immutable unless an explicit forced recalibration is requested.")
+    from core.framework_lock import require_unlocked
+    require_unlocked("Forced horizon-plan recalibration")
     if store is None or not all(hasattr(store, method) for method in (
             "qf_horizon_plan", "qf_horizon_plans", "put_qf_horizon_plan",
             "supersede_qf_horizon_plan_versions")):
@@ -1907,6 +1920,8 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
 
 def persist_and_grade(store, m, now_ms: int, daily_plan: dict | None = None) -> dict:
     """Grade expired windows before creating or monitoring current-window anchors."""
+    from core.framework_lock import verify_framework_lock
+    verify_framework_lock()
     persisted = []
     from core import qf_horizons
     if not qf_horizons.has_perp_market_data(m):

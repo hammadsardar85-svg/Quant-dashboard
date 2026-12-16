@@ -1,5 +1,6 @@
 import math
 import json
+import hashlib
 
 import numpy as np
 import pandas as pd
@@ -22,6 +23,17 @@ from ui.charts import build_qf_chart_html, qf_horizon_chart_payload
 
 HOUR = 3_600_000
 DAY = 24 * HOUR
+
+
+def _unlock_live_rectification(monkeypatch, qf_audit_team):
+    phrase = "unit-test-qf-unlock"
+    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", True)
+    monkeypatch.setenv("APPLY_LIVE_RECTIFICATION", "true")
+    monkeypatch.setenv("QF_UNLOCK_PASSPHRASE", phrase)
+    monkeypatch.setenv(
+        "QF_UNLOCK_PASSPHRASE_SHA256",
+        hashlib.sha256(phrase.encode("utf-8")).hexdigest(),
+    )
 
 
 def _frame(count: int, bar_ms: int, seed: int = 7) -> pd.DataFrame:
@@ -323,6 +335,23 @@ def test_daily_and_weekly_structural_zones_use_distinct_horizon_ranges():
     assert daily["resistance"] != weekly["resistance"]
 
 
+def test_four_hour_structural_zones_use_four_hour_frame():
+    market = _market()
+    market.spot.frames["4h"] = pd.DataFrame({
+        "high": [105.0] * 12, "low": [95.0] * 12,
+    })
+    market.spot.frames["1d"] = pd.DataFrame({
+        "high": [130.0] * 30, "low": [70.0] * 30,
+    })
+
+    zones = qf_horizons._structural_zones(market, "4h", 100.0, 4.0)
+
+    assert zones["timeframe"] == "4h"
+    assert zones["support"]["high"] < 96.0
+    assert zones["resistance"]["low"] > 104.0
+    assert zones["resistance"]["high"] < 110.0
+
+
 def test_primary_targets_keep_directional_price_and_time_paired():
     sim = {
         "horizon": "1h",
@@ -343,6 +372,42 @@ def test_primary_targets_keep_directional_price_and_time_paired():
     assert sim["primary_target"]["price"] == 88.0
     assert sim["primary_target"]["t_ms"] == 100
     assert sim["primary_target"]["time_pkt"] == "05:00 PKT"
+
+
+@pytest.mark.parametrize("horizon", ("4h", "1w", "1M"))
+def test_bearish_horizon_targets_use_projected_low_and_weekly_monthly_zones(horizon):
+    sim = {
+        "horizon": horizon,
+        "origin": 100.0,
+        "net_drift": -0.5,
+        "directional_regime": "bearish",
+        "active_sigma_band": 1,
+        "band68_low": [90.0],
+        "band68_high": [110.0],
+        "projected_high": {"price": 115.0, "t_ms": 200},
+        "projected_low": {"price": 85.0, "t_ms": 100},
+        "projected_close": {"price": 95.0, "t_ms": 300},
+        "exact_target_price": 95.0,
+        "exact_target_time_ms": 300,
+        "invalidation": {"above": 110.0},
+        "path_sequence": {
+            "first_target": {"name": "projected_low", "price": 85.0, "t_ms": 100},
+            "second_target": {"name": "projected_high", "price": 115.0, "t_ms": 200},
+        },
+    }
+
+    qf_horizons._sync_primary_target(sim)
+    qf_horizons._sync_secondary_target(sim)
+    qf_horizons._sync_reversal_zones(sim)
+
+    assert sim["primary_target_price"] == 85.0
+    assert sim["primary_target"]["name"] == "projected_low"
+    assert sim["primary_target"]["t_ms"] == 100
+    if horizon in ("1w", "1M"):
+        assert sim["secondary_target"]["name"] == "projected_high"
+        assert sim["secondary_target"]["price"] == 115.0
+        assert sim["trade_zones"]["short_zone"]["directive"].startswith("Look for Short")
+        assert sim["trade_zones"]["long_zone"]["directive"].startswith("Look for Long")
 
 
 def test_monthly_master_sign_and_factor_attribution_are_synchronized():
@@ -370,7 +435,7 @@ def test_monthly_master_sign_and_factor_attribution_are_synchronized():
     assert sim["factor_attribution"]["regime"] == "bearish"
     assert sim["factor_attribution"]["net_score"] == sim["net_drift"]
     assert sim["primary_target_side"] == "DOWN"
-    assert sim["primary_target_price"] == 98.0
+    assert sim["primary_target_price"] == 95.0
 
 
 def test_short_hourly_history_backfilled_from_15m_builds_daily_intraday_and_hourly_plans():
@@ -1402,9 +1467,11 @@ def test_anchor_recalibration_is_disabled_for_locked_windows(monkeypatch):
 
 
 def test_forced_recalibration_syncs_new_active_versions_to_shared_store(monkeypatch):
+    from core import qf_audit_team
     from core import qf_selfaudit
     from core.store import Store
 
+    _unlock_live_rectification(monkeypatch, qf_audit_team)
     now = 1_700_100_000_000
     store = Store(":memory:")
     market = _market()
@@ -1515,7 +1582,7 @@ def test_horizon_sequence_chart_overlays_and_correlation():
         assert all("UTC" not in row["step"] for row in payload["step_breakdown"])
         assert all(isinstance(row["close"], (int, float)) for row in payload["step_breakdown"])
         assert payload["projected_close"]["price"] == payload["projected_candles"][-1]["close"]
-        expected_sr = "1d" if horizon in ("4h", "1d") else horizon
+        expected_sr = "1d" if horizon == "1d" else horizon
         assert payload["structural_zones"]["timeframe"] == expected_sr
 
 
@@ -2044,8 +2111,65 @@ def test_each_horizon_tab_renders_its_own_decision_card():
         assert sim["decision_card"]["overall_bias"].lower().replace(
             "-bound", "") in card.lower()
         assert sim["decision_card"]["active_scenario"] in card
-    assert "Monday at 05:00 PKT" in panels.qf_horizon_decision_html(bundle["1w"])
-    assert "1st at 05:00 PKT" in panels.qf_horizon_decision_html(bundle["1M"])
+        assert "Locked Target" in card and "Safe Zone" in card
+        assert "Hard Invalidation / Danger" in card
+        assert "HTF bridge" in card and "Trade directive" in card
+    assert "Window ·" in panels.qf_horizon_decision_html(bundle["1w"])
+    assert " PKT → " in panels.qf_horizon_decision_html(bundle["1M"])
+
+
+def test_decision_card_prefers_locked_card_and_falls_back_to_legacy_active_view():
+    now_ms = 1_700_100_000_000
+    opened, closed = qf_horizons.window_bounds("4h", now_ms)
+    sim = {
+        "available": True,
+        "horizon": "4h",
+        "window_open_ms": opened,
+        "window_close_ms": closed,
+        "plan_status": "SCENARIO B ACTIVE",
+        "active_scenario_view": {
+            "status": "SCENARIO B ACTIVE",
+            "direction": "BULLISH",
+            "target": {"price": 99.0, "t_ms": closed},
+            "invalidation": {"below": 95.0},
+            "trade_zone": {"directive": "Fallback active-view directive."},
+            "higher_tf_bridge": {
+                "classification": "FALLBACK HTF CLASSIFICATION",
+            },
+        },
+        "decision_card": {
+            "title": "4H Decision",
+            "overall_bias": "Bearish",
+            "active_scenario": "Scenario A",
+            "window_open_ms": opened,
+            "window_close_ms": closed,
+            "target_price": 123.45,
+            "target_time_ms": closed,
+            "safe_direction": "below",
+            "safe_price": 130.0,
+            "danger_direction": "above",
+            "danger_price": 130.0,
+            "higher_tf_bridge": {
+                "classification": "COUNTER-TREND MOVE INSIDE LOCKED HTF",
+            },
+            "trade_zone": {"directive": "Wait for rejection at the locked short zone."},
+        },
+    }
+
+    rendered = panels.qf_horizon_decision_html(sim, now_ms=now_ms)
+
+    assert "4H DECISION" in rendered
+    assert "Bearish" in rendered and "Scenario A" in rendered
+    assert "$123.45" in rendered and "$99.00" not in rendered
+    assert "COUNTER-TREND MOVE INSIDE LOCKED HTF" in rendered
+    assert "Wait for rejection at the locked short zone." in rendered
+
+    legacy = dict(sim)
+    legacy.pop("decision_card")
+    legacy_rendered = panels.qf_horizon_decision_html(legacy, now_ms=now_ms)
+    assert "Fallback active-view directive." in legacy_rendered
+    assert "FALLBACK HTF CLASSIFICATION" in legacy_rendered
+    assert "$99.00" in legacy_rendered
 
 
 def test_1d_decision_card_uses_locked_turso_target_and_invalidation():
@@ -2107,8 +2231,8 @@ def test_1d_decision_card_uses_locked_turso_target_and_invalidation():
         sim, row["status"], preserve_persisted=True)
     rendered = panels.qf_horizon_decision_html(sim, now_ms=now_ms)
 
-    assert "$45,710" in rendered
-    assert "$49,323" in rendered
+    assert "$45,709.63" in rendered
+    assert "$49,322.83" in rendered
     assert "$46,400" not in rendered
     chart = qf_horizon_chart_payload(sim, None, now_ms=now_ms)
     assert chart["lines"] == []
@@ -2660,7 +2784,7 @@ def test_missing_current_one_hour_window_is_backfilled_mid_hour():
     store.close()
 
 
-def test_superseded_current_one_hour_plan_gets_a_new_active_version_mid_hour():
+def test_superseded_current_one_hour_plan_remains_frozen_mid_hour():
     from core import qf_selfaudit
     from core.store import Store
 
@@ -2678,9 +2802,10 @@ def test_superseded_current_one_hour_plan_gets_a_new_active_version_mid_hour():
 
     active = qf_selfaudit.ensure_horizon_plan(store, market, "1h", now_ms)
 
-    assert active is not None and active["id"] != old_id
-    assert active["version"] == 1 and active["status"] == "SCENARIO A ACTIVE"
-    assert active["payload"]["continuation"] is True
+    assert active is not None and active["id"] == old_id
+    assert active["version"] == 0 and active["status"] == "SUPERSEDED"
+    assert "continuation" not in active["payload"]
+    assert len(store.qf_horizon_plans("1h", limit=10)) == 1
     store.close()
 
 
@@ -3320,7 +3445,7 @@ def test_double_invalidation_preserves_audit_and_creates_anchored_recovery(tmp_p
     from core import qf_selfaudit
     from core.store import Store
 
-    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", True)
+    _unlock_live_rectification(monkeypatch, qf_audit_team)
     monkeypatch.setattr(qf_selfaudit, "_default_memory_path", lambda: tmp_path / "trader_memory.json")
     m = _market()
     store = Store(":memory:")
@@ -3582,11 +3707,33 @@ def test_horizon_tiers_use_realized_quantiles_from_the_horizon_frame():
     market = _market()
     sim = qf_horizons.build_horizon("4h", market, 1_700_100_000_000)
     thresholds = sim["volatility_tier_thresholds"]
+    hourly_thresholds = qf_horizons._realized_horizon_tier_thresholds(
+        market.spot.frames["1h"], qf_horizons.HORIZONS["4h"], bar_ms=HOUR)
 
     assert thresholds["samples"] >= 16
+    assert thresholds == hourly_thresholds
     assert thresholds["moderate"] <= thresholds["high"] <= thresholds["very_high"]
     assert sim["volatility_tier"] == qf_horizons._plain_volatility_tier(
         sim["forecast_vol_ann"], horizon="4h", thresholds=thresholds)
+
+
+def test_four_hour_gamma_uses_the_intraday_three_day_expiry_window(monkeypatch):
+    market = _market()
+    gamma_desks = []
+    monkeypatch.setattr(
+        qf_horizons, "_perp_adjusted_gamma",
+        lambda _market, desk: gamma_desks.append(desk) or {
+            "available": False, "regime": "unknown",
+        })
+    context = {
+        horizon: {"available": True, "directional_regime": "neutral"}
+        for horizon in ("1d", "1w", "1M")
+    }
+
+    qf_horizons.build_horizon(
+        "4h", market, 1_700_100_000_000, higher_tf_context=context)
+
+    assert gamma_desks == ["intraday"]
 
 
 def test_scheduled_horizon_alerts_are_plain_and_deduplicated():
@@ -4029,12 +4176,13 @@ def test_tail_velocity_capture_ignores_negligible_projected_excursion():
     assert capture["updated"] is False
 
 
-def test_velocity_elasticity_carries_into_the_next_scored_window(monkeypatch):
+def test_velocity_elasticity_is_proposed_but_not_persisted_by_default(monkeypatch):
     from core import qf_audit_team
     from core.qf_audit_team import rectify
     from core.store import Store
 
     monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", False)
+    monkeypatch.setenv("APPLY_LIVE_RECTIFICATION", "false")
     store = Store(":memory:")
     payload = {
         "origin": 100.0,
@@ -4050,16 +4198,13 @@ def test_velocity_elasticity_carries_into_the_next_scored_window(monkeypatch):
          "actual_direction": "BULLISH"},
         "CLOSED", 1,
     )
-    saved = store.qf_calibration_state("1h")
-    assert saved["velocity_elasticity"] == pytest.approx(
-        first["velocity_elasticity"], abs=0.00005)
-    assert saved["velocity_elasticity"] < 1.0
+    assert store.qf_calibration_state("1h") is None
+    assert first["proposed_rectification"]["applied"] is False
+    assert first["velocity_elasticity"] < 1.0
 
     second = rectify(store, "1h", payload, {}, "CLOSED", 2)
-    assert second["velocity_elasticity"] == pytest.approx(
-        first["velocity_elasticity"], abs=0.00005)
-    assert store.qf_calibration_state("1h")["velocity_elasticity"] == pytest.approx(
-        saved["velocity_elasticity"])
+    assert second["velocity_elasticity"] == pytest.approx(1.0)
+    assert store.qf_calibration_state("1h") is None
     store.close()
 
 
@@ -4224,7 +4369,7 @@ def test_audit_team_rectifies_factor_sigma_and_drift_after_miss(monkeypatch):
     from core import qf_selfaudit
     from core.store import Store
 
-    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", True)
+    _unlock_live_rectification(monkeypatch, qf_audit_team)
     store = Store(":memory:")
     m = _market()
     now = 1_700_100_000_000
@@ -4296,6 +4441,7 @@ def test_closed_horizon_proposes_rectification_without_persisting_when_disabled(
     from core.store import Store
 
     monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", False)
+    monkeypatch.setenv("APPLY_LIVE_RECTIFICATION", "false")
     monkeypatch.setattr(qf_selfaudit, "record_audit_lesson", lambda **_kwargs: None)
     monkeypatch.setattr(qf_horizons, "build_horizon_bundle", lambda *_args, **_kwargs: {})
 
@@ -4339,7 +4485,7 @@ def test_closed_horizon_proposes_rectification_without_persisting_when_disabled(
     assert state["factor_multipliers"] == initial_state["factor_multipliers"]
     assert state["sigma_multiplier"] == initial_state["sigma_multiplier"]
     assert state["drift_bias_adjustment"] == initial_state["drift_bias_adjustment"]
-    assert state["velocity_elasticity"] != initial_state["velocity_elasticity"]
+    assert state == initial_state
     graded = store.qf_horizon_plan("4h", opened)
     outcome = graded["outcome"]
     assert outcome["root_cause"]
@@ -4411,7 +4557,7 @@ def test_sigma_calibration_converges_to_neutral_for_matched_simulated_paths(monk
     from core.qf_audit_team import rectify
     from core.store import Store
 
-    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", True)
+    _unlock_live_rectification(monkeypatch, qf_audit_team)
     store = Store(":memory:")
     store.put_qf_calibration_state("4h", {}, 1.15, 0.0, 1, "seed")
     for now_ms in range(2, 32):
@@ -4447,7 +4593,7 @@ def test_repeated_closed_window_misses_keep_rails_and_locked_plans(monkeypatch):
     )
     from core.store import Store
 
-    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", True)
+    _unlock_live_rectification(monkeypatch, qf_audit_team)
     store = Store(":memory:")
     store.put_qf_calibration_state(
         "4h", {}, 10.0, -10.0, 1, "legacy out-of-rail state",
@@ -4557,7 +4703,7 @@ def test_drift_bias_waits_for_three_samples_before_shifting(monkeypatch):
     from core.qf_audit_team import rectify
     from core.store import Store
 
-    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", True)
+    _unlock_live_rectification(monkeypatch, qf_audit_team)
     store = Store(":memory:")
     for index in range(2):
         store.put_qf_selfaudit(
@@ -4590,7 +4736,7 @@ def test_exact_destination_miss_dampens_factor_and_drift_updates(monkeypatch):
     from core.qf_audit_team import rectify
     from core.store import Store
 
-    monkeypatch.setattr(qf_audit_team, "AUTO_RECTIFY_ENABLED", True)
+    _unlock_live_rectification(monkeypatch, qf_audit_team)
     store = Store(":memory:")
     store.put_qf_calibration_state(
         "4h", {"Momentum": 1.0}, 1.0, 0.14, 1, "seed")

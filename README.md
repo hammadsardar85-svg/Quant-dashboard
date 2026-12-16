@@ -187,10 +187,19 @@ alongside the detailed scorecard.
 
 Closed-window learning is per horizon and only affects later projections: sigma calibration is bounded
 to 0.90–1.25, drift bias to −0.08–+0.08 and velocity elasticity to 0.85–1.15 (neutral default 1.0).
-Recent wick breaches decay calibration toward neutral. Realized horizon-return quantiles inform the
-volatility tiers when sufficient history is available. Legacy stored values are clamped when read or
-updated. Grading updates status and outcome separately; it does not rewrite the locked forecast payload.
-Any replacement anchor is recorded as a separate version.
+Live rectification writes are disabled by default (`APPLY_LIVE_RECTIFICATION=false`); the worker still
+grades every horizon and stores outcome and factor-attribution logs in the audit tables. To apply learned
+parameters, explicitly enable rectification and configure both `QF_UNLOCK_PASSPHRASE` and its
+`QF_UNLOCK_PASSPHRASE_SHA256` verifier. Re-anchoring an active plan also requires that verified unlock.
+The daily and four-hour plans open at 00:00 UTC (05:00 PKT) and remain fixed through their windows,
+except for scenario changes after confirmed invalidation. A double invalidation is logged and goes to
+stand-aside by default rather than automatically changing levels.
+
+`core/framework_lock.json` pins SHA-256 checksums for `core/qf_horizons.py` and
+`core/quant_forecast.py`. The UI, worker and self-audit verify these checksums at startup/use and set
+`FRAMEWORK_LOCKED=true`; an optional `QF_FRAMEWORK_LOCK_HASH` environment value can pin the combined
+checksum externally. Python writes to either protected file are rejected unless the passphrase verifier
+matches. Grading updates status and outcome separately; it does not rewrite the locked forecast payload.
 The daily decision card is saved and graded against the completed hourly candles; its bounded confluence
 weights are informed by prior graded calls. Counter-trend Scenario B levels are displayed with a cap
 from locked weekly/monthly structure or a dealer wall and do not alter the higher-timeframe plan.
@@ -201,7 +210,13 @@ the directional target to be reached before invalidation; a touch of the counter
 not a target. Daily, weekly and monthly plans remain active through their window close after an
 intrawindow target touch. The `1h` plan contains four projected 15-minute candles. Children inherit
 locked parent direction, gamma regime/scale and velocity context, with bounded invalidations. A double
-failure is audited and re-anchored within the remaining window subject to a per-horizon recalibration cap.
+failure is audited and placed in stand-aside mode unless live rectification is explicitly
+enabled and unlocked.
+Each horizon tab leads with a Decision Card populated from its locked plan: target and PKT time,
+safe and invalidation levels, higher-timeframe bridge, and active trade directive. Legacy stored rows
+fall back to their active-scenario fields. Four-hour volatility tiers compare forecast annualized
+volatility against rolling hourly realized-window percentiles, matching the forecast's hourly bars;
+this calibration does not alter sigma or Monte Carlo path generation.
 
 ## SMC and liquidity protocols
 

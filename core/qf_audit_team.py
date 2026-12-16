@@ -4,7 +4,10 @@ from __future__ import annotations
 import math
 import os
 
-AUTO_RECTIFY_ENABLED = os.getenv("QF_AUTO_RECTIFY", "true").strip().lower() == "true"
+AUTO_RECTIFY_ENABLED = os.getenv(
+    "APPLY_LIVE_RECTIFICATION",
+    os.getenv("QF_AUTO_RECTIFY", "false"),
+).strip().lower() == "true"
 FACTOR_ALPHA = 0.05
 FACTOR_MIN, FACTOR_MAX = 0.50, 1.50
 FACTOR_REGULARIZATION_ALPHA = 0.02
@@ -98,7 +101,11 @@ def _root_cause(payload: dict, outcome: dict, status: str) -> str:
 
 def rectify(store, horizon: str, payload: dict, outcome: dict,
             status: str, now_ms: int) -> dict:
-    """Grade stored factor signals against the realized path and persist bounded learning."""
+    """Grade stored factor signals and persist learning only when explicitly unlocked."""
+    from core.framework_lock import calibration_mutations_enabled
+
+    apply_live_rectification = (
+        AUTO_RECTIFY_ENABLED and calibration_mutations_enabled())
     root_cause = _root_cause(payload, outcome, status)
     volatility_range_log_ratio = _volatility_range_log_ratio(payload, outcome)
     previous = store.qf_calibration_state(horizon) if store is not None else None
@@ -296,14 +303,14 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
             f"updated velocity elasticity {old_elasticity:.3f}x -> {new_elasticity:.3f}x")
     rectification_summary = (", ".join(changes) if changes
                              else "No parameter changes (within calibration bounds)")
-    if store is not None:
+    if store is not None and apply_live_rectification:
         store.put_qf_calibration_state(
             horizon,
-            multipliers if AUTO_RECTIFY_ENABLED else dict(previous.get("factor_multipliers") or {}),
-            new_sigma if AUTO_RECTIFY_ENABLED else old_sigma,
-            new_drift if AUTO_RECTIFY_ENABLED else old_drift,
+            multipliers,
+            new_sigma,
+            new_drift,
             now_ms,
-            rectification_summary if AUTO_RECTIFY_ENABLED else "Velocity elasticity carry-forward",
+            rectification_summary,
             velocity_elasticity=new_elasticity,
         )
     proposed_rectification = {
@@ -312,7 +319,7 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
         "drift_bias_adjustment": round(new_drift, 4),
         "velocity_elasticity": round(new_elasticity, 4),
         "htf_clamp_weight": payload.get("htf_clamp_weight"),
-        "applied": AUTO_RECTIFY_ENABLED,
+        "applied": apply_live_rectification,
     }
     return {
         "root_cause": root_cause,

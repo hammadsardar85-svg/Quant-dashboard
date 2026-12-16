@@ -1452,13 +1452,13 @@ if screen == "macro":
     st.caption("Data from Polymarket's public Gamma API. Execution quality is not rated; a probability is "
                "not evidence that a quote can be filled.")
 
-# ---------- Quant Forecast: read-only views of worker-locked Turso horizon plans ----------
+# ---------- Quant Forecast: current-window views of worker-locked horizon plans ----------
 if screen == "qf":
     from ui.charts import render_qf_horizon_chart, render_qf_projected_candles_chart
     panels.render(panels.engine_hero_html(
         9, "Quant Forecast",
-        "Worker-locked multi-horizon forecasts. Targets, invalidations and projected candles are read from "
-        "the active Turso horizon plan; this view never recalculates or writes forecasts."))
+        "Worker-locked multi-horizon forecasts. Stale windows are refreshed in-memory when live market "
+        "data is available; stored plan anchors are not rewritten."))
     _qf_store_sync_failed = False
     try:
         # Bypass the general dashboard sync throttle so worker writes are visible on this view's rerun.
@@ -1479,6 +1479,7 @@ if screen == "qf":
     }[_qf_horizon_label]
 
     _qf_horizon_rows = {}
+    _qf_stale_horizons = []
     _qf_query_errors = []
     _qf_turso_secrets = _turso_secrets()
     if store.backend != "turso":
@@ -1505,60 +1506,67 @@ if screen == "qf":
         _existing_row = panels.select_active_horizon_plan(
             _existing_rows, _existing_horizon, _existing_open, now_ms=now_ms)
         if _existing_row is not None:
-            _qf_horizon_rows[_existing_horizon] = _existing_row
+            if (int(_existing_row.get("window_open_ms") or 0) == _existing_open
+                    and int(_existing_row.get("window_open_ms") or 0) <= now_ms
+                    < int(_existing_row.get("window_close_ms") or 0)):
+                _qf_horizon_rows[_existing_horizon] = _existing_row
+            else:
+                _qf_stale_horizons.append(_existing_horizon)
     if _qf_query_errors:
         st.error("Could not read stored horizon plans from Turso: " + "; ".join(_qf_query_errors))
-    _qf_bundle = {
-        horizon: {
-            **qf_horizons.json_safe_copy(row.get("payload") or {}),
-            "plan_status": row.get("status") or "SCENARIO A ACTIVE",
-        }
-        for horizon, row in _qf_horizon_rows.items()
-    }
+    _qf_existing_horizons = {}
+    for _existing_horizon, _existing_row in _qf_horizon_rows.items():
+        _existing_payload = qf_horizons.json_safe_copy(
+            _existing_row.get("payload") or {})
+        _existing_payload.update({
+            "horizon": _existing_horizon,
+            "window_open_ms": int(_existing_row.get("window_open_ms") or 0),
+            "window_close_ms": int(_existing_row.get("window_close_ms") or 0),
+            "created_ms": _existing_row.get("created_ms"),
+            "plan_status": _existing_row.get("status") or "SCENARIO A ACTIVE",
+            "outcome": _existing_row.get("outcome"),
+        })
+        _qf_existing_horizons[_existing_horizon] = _existing_payload
+    _qf_bundle = {}
+    if _qf_horizon_rows or _qf_stale_horizons:
+        if qf_horizons.has_perp_market_data(m):
+            try:
+                _qf_bundle = qf_horizons.align_live_horizon_bundle(
+                    qf_horizons.build_horizon_bundle(
+                        m, now_ms, existing_horizons=_qf_existing_horizons, store=store),
+                    now_ms,
+                )
+            except Exception as e:  # noqa: BLE001 - never display a stale window after a refresh failure
+                st.error(f"Could not build the synchronized live horizon bundle "
+                         f"({type(e).__name__}: {e}).")
+        else:
+            _qf_bundle = {
+                horizon: {
+                    **qf_horizons.json_safe_copy(row.get("payload") or {}),
+                    "horizon": horizon,
+                    "window_open_ms": row.get("window_open_ms"),
+                    "window_close_ms": row.get("window_close_ms"),
+                    "plan_status": row.get("status") or "SCENARIO A ACTIVE",
+                    "outcome": row.get("outcome"),
+                }
+                for horizon, row in _qf_horizon_rows.items()
+            }
 
-    _qf_row = _qf_horizon_rows.get(_qf_horizon)
-    if _qf_row is None:
-        st.info(f"No displayable stored plan is available for {_qf_horizon} in the current Store.")
+    _qf_sim = _qf_bundle.get(_qf_horizon)
+    if not panels.qf_plan_payload_displayable(_qf_sim):
+        st.warning(f"No current {_qf_horizon} forecast levels are available.")
     else:
-        _qf_plan_covers_now = (
-            int(_qf_row.get("window_open_ms") or 0) <= now_ms
-            < int(_qf_row.get("window_close_ms") or 0)
-        )
-        if not _qf_plan_covers_now:
-            def _qf_stamp(value):
-                if not value:
-                    return "unknown"
-                stamp_utc = datetime.fromtimestamp(int(value) / 1000, timezone.utc)
-                stamp_pkt = datetime.fromtimestamp(
-                    int(value) / 1000 + 5 * 60 * 60, timezone.utc)
-                return (f"{stamp_utc:%Y-%m-%d %H:%M UTC} / "
-                        f"{stamp_pkt:%Y-%m-%d %H:%M PKT}")
-
-            _qf_status = html.escape(str(_qf_row.get("status") or "UNKNOWN"))
-            st.info(
-                f"Showing the latest stored {_qf_horizon} plan · status **{_qf_status}** · "
-                f"window {_qf_stamp(_qf_row.get('window_open_ms'))} to "
-                f"{_qf_stamp(_qf_row.get('window_close_ms'))}. This plan does not cover the current time."
-            )
-        _qf_sim = qf_horizons.json_safe_copy(_qf_row.get("payload") or {})
-        _qf_sim.setdefault("horizon", _qf_horizon)
-        _qf_sim.setdefault("window_open_ms", _qf_row.get("window_open_ms"))
-        _qf_sim.setdefault("window_close_ms", _qf_row.get("window_close_ms"))
-        _qf_sim.setdefault("created_ms", _qf_row.get("created_ms"))
-        _qf_sim["plan_status"] = _qf_row.get("status") or "SCENARIO A ACTIVE"
-        _qf_sim["outcome"] = _qf_row.get("outcome")
-        if str(_qf_sim["plan_status"]).upper().startswith("SCENARIO B") \
-                and isinstance(_qf_sim.get("scenario_b_plan"), dict):
-            _qf_sim = qf_horizons.apply_active_scenario(_qf_sim, _qf_sim["plan_status"], higher_tf_context=_qf_bundle)
+        if _qf_sim.get("plan_status") is None:
+            _qf_sim["plan_status"] = "SCENARIO A ACTIVE"
         if not panels.qf_plan_payload_displayable(_qf_sim):
-            st.info("The selected stored horizon row contains no displayable forecast levels.")
+            st.warning("The current horizon forecast contains no displayable levels.")
         else:
             if _qf_horizon == "1h" and (
                     _qf_sim.get("projected_candle") != "15m"
                     or len(_qf_sim.get("projected_candles") or []) != 4
                     or len(_qf_sim.get("step_breakdown") or []) != 4):
                 st.warning(
-                    "The stored 1h plan has incomplete 15-minute projection series; "
+                    "The current 1h plan has incomplete 15-minute projection series; "
                     "available levels and overlays are still shown."
                 )
             _qf_sim["previous_window_verdict"] = qf_selfaudit.previous_window_verdict(
@@ -1582,18 +1590,18 @@ if screen == "qf":
                 with st.container(key=f"ti_chart_qf_{_qf_horizon}"):
                     if _qf_frame is None:
                         st.caption(
-                            "Historical candles are unavailable; charts use stored plan projections "
+                            "Historical candles are unavailable; charts use current bundle projections "
                             "and levels only."
                         )
                     else:
                         st.caption(
                             f"Historical {m.spot.source} {_qf_frame_tf} candles · "
-                            "stored forecast levels remain unchanged."
+                            "the live forecast window is aligned across horizons."
                         )
-                    st.caption("Stored projected OHLC candlesticks")
+                    st.caption("Current projected OHLC candlesticks")
                     render_qf_projected_candles_chart(
                         _qf_sim, _qf_frame, dark, height=560, signal=signal, now_ms=now_ms)
-                    st.caption("Stored forecast path and volatility envelope")
+                    st.caption("Current forecast path and volatility envelope")
                     render_qf_horizon_chart(
                         _qf_sim, _qf_frame, dark, height=420, signal=signal, now_ms=now_ms)
             with _qf_side:

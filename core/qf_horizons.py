@@ -1946,6 +1946,176 @@ def _sync_horizon_outputs(sim: dict) -> None:
         str(sim.get("horizon") or "4h"), candles, sim.get("volatility_schedule") or {})
 
 
+def _rescale_candles_to_envelope(candles: list[dict], parent: dict) -> bool:
+    if not candles:
+        return False
+    bounds = {
+        key: _finite(parent.get(key))
+        for key in ("open", "high", "low", "close")
+    }
+    if any(value is None for value in bounds.values()):
+        return False
+    parent_open = float(bounds["open"])
+    parent_high = float(bounds["high"])
+    parent_low = float(bounds["low"])
+    parent_close = float(bounds["close"])
+    if parent_high < max(parent_open, parent_close) or \
+            parent_low > min(parent_open, parent_close):
+        return False
+
+    original = json_safe_copy(candles)
+    source_values = [
+        {key: _finite(candle.get(key)) for key in ("open", "high", "low", "close")}
+        for candle in original
+    ]
+    if any(value is None for candle in source_values for value in candle.values()):
+        return False
+    source_open = float(source_values[0]["open"])
+    source_close = float(source_values[-1]["close"])
+    source_high = max(float(candle["high"]) for candle in source_values)
+    source_low = min(float(candle["low"]) for candle in source_values)
+    source_span = source_high - source_low
+    scale = (parent_high - parent_low) / source_span if source_span > 0 else 0.0
+    source_change = source_close - source_open
+    high_index = max(range(len(source_values)), key=lambda index: source_values[index]["high"])
+    low_index = min(range(len(source_values)), key=lambda index: source_values[index]["low"])
+    previous_close = parent_open
+    for index, (candle, old) in enumerate(zip(candles, source_values)):
+        old_close = float(old["close"])
+        progress = (
+            (old_close - source_open) / source_change
+            if abs(source_change) > 1e-9
+            else (index + 1) / len(original)
+        )
+        close = _clip(
+            parent_open + progress * (parent_close - parent_open),
+            parent_low, parent_high)
+        if index == len(original) - 1:
+            close = parent_close
+        open_price = parent_open if index == 0 else previous_close
+        mapped_high = parent_low + (float(old["high"]) - source_low) * scale
+        mapped_low = parent_low + (float(old["low"]) - source_low) * scale
+        high = min(parent_high, max(open_price, close, mapped_high))
+        low = max(parent_low, min(open_price, close, mapped_low))
+        if index == high_index:
+            high = parent_high
+        if index == low_index:
+            low = parent_low
+        candle.update({
+            "open": round(open_price, 2),
+            "high": round(high, 2),
+            "low": round(low, 2),
+            "close": round(close, 2),
+            "bullish": close >= open_price,
+            "formation": "Bullish" if close >= open_price else "Bearish",
+        })
+        previous_close = close
+    return True
+
+
+def _sync_aligned_projection(sim: dict) -> None:
+    candles = sim.get("projected_candles") or []
+    if not candles:
+        return
+    _sync_targets_from_candles(sim)
+    close_candle = candles[-1]
+    close = round(float(close_candle["close"]), 2)
+    close_ms = int(close_candle.get("end_ms") or close_candle.get("timestamp_ms") or 0)
+    sim["projected_close"] = {"price": close, "t_ms": close_ms}
+    sim["expected_close"] = close
+    sim["exact_target_price"] = close
+    sim["exact_target_time_ms"] = close_ms
+    sim["exact_target_time_pkt"] = _pkt_time(
+        close_ms, str(sim.get("horizon") or "") == "1w")
+    sim["trajectory"] = [round(float(candle["close"]), 2) for candle in candles]
+    sim["timestamps"] = [
+        int(candle.get("end_ms") or candle.get("timestamp_ms") or 0)
+        for candle in candles
+    ]
+    sim["path_sequence"] = _path_sequence(
+        sim.get("projected_high") or {}, sim.get("projected_low") or {},
+        close, str(sim.get("horizon") or "4h"),
+        sim.get("primary_target_side") or sim.get("velocity_side"))
+    _sync_primary_target(sim)
+    _sync_secondary_target(sim)
+    scenario_a = sim.get("scenario_a")
+    if isinstance(scenario_a, dict):
+        for key in (
+            "projected_candles", "projected_high", "projected_low",
+            "projected_close", "step_breakdown", "trajectory", "timestamps",
+        ):
+            scenario_a[key] = json_safe_copy(sim.get(key))
+        scenario_a["expected_close"] = close
+        scenario_a["exact_target_price"] = close
+        scenario_a["exact_target_time_ms"] = close_ms
+        scenario_a["exact_target_time_pkt"] = sim["exact_target_time_pkt"]
+        scenario_a["primary_target"] = json_safe_copy(sim.get("primary_target") or {})
+        scenario_a["secondary_target"] = json_safe_copy(sim.get("secondary_target") or {})
+    sim["three_line_directive"] = _three_line_directive(sim)
+
+
+def _align_live_horizon_bundle(bundle: dict[str, dict], now_ms: int) -> None:
+    daily = bundle.get("1d") or {}
+    four_hour = bundle.get("4h") or {}
+    hourly = bundle.get("1h") or {}
+    if daily.get("available") and four_hour.get("available"):
+        four_open, four_close = window_bounds("4h", now_ms)
+        daily_parent = next((
+            candle for candle in (daily.get("projected_candles") or [])
+            if int(candle.get("timestamp_ms") or 0) <= four_open
+            and int(candle.get("end_ms") or 0) >= four_close
+        ), None)
+        if daily_parent is not None:
+            child_candles = []
+            for candle in four_hour.get("projected_candles") or []:
+                end_ms = int(candle.get("end_ms") or candle.get("timestamp_ms") or 0)
+                if four_open < end_ms <= four_close:
+                    child_candles.append(candle)
+            expected_count = (four_close - four_open) // HORIZONS["4h"].projected_candle_ms
+            if len(child_candles) == expected_count \
+                    and _rescale_candles_to_envelope(child_candles, daily_parent):
+                _sync_aligned_projection(four_hour)
+
+    if not (four_hour.get("available") and hourly.get("available")):
+        return
+    hour_open, hour_close = window_bounds("1h", now_ms)
+    hourly_parent = next((
+        candle for candle in (four_hour.get("projected_candles") or [])
+        if int(candle.get("end_ms") or candle.get("timestamp_ms") or 0) >= hour_close
+        and (int(candle.get("end_ms") or candle.get("timestamp_ms") or 0)
+             - HORIZONS["4h"].projected_candle_ms) <= hour_open
+    ), None)
+    if hourly_parent is None:
+        return
+    child_candles = []
+    for candle in hourly.get("projected_candles") or []:
+        end_ms = int(candle.get("end_ms") or candle.get("timestamp_ms") or 0)
+        if hour_open < end_ms <= hour_close:
+            child_candles.append(candle)
+    expected_count = (hour_close - hour_open) // HORIZONS["1h"].projected_candle_ms
+    if len(child_candles) == expected_count \
+            and _rescale_candles_to_envelope(child_candles, hourly_parent):
+        _sync_aligned_projection(hourly)
+
+
+def align_live_horizon_bundle(bundle: dict[str, dict], now_ms: int) -> dict[str, dict]:
+    """Return a display copy with nested live-window OHLC envelopes reconciled."""
+    aligned = json_safe_copy(bundle)
+    _align_live_horizon_bundle(aligned, now_ms)
+    parent_order = {
+        "1M": (), "1w": ("1M",), "1d": ("1w", "1M"),
+        "4h": ("1d", "1w", "1M"),
+        "1h": ("4h", "1d", "1w", "1M"),
+    }
+    for horizon, sim in aligned.items():
+        if not sim.get("available"):
+            continue
+        apply_active_scenario(
+            sim, str(sim.get("plan_status") or sim.get("status") or "SCENARIO A ACTIVE"),
+            {name: aligned[name] for name in parent_order.get(horizon, ()) if name in aligned})
+    return aligned
+
+
 def _sync_session_windows(sim: dict) -> None:
     if str(sim.get("horizon") or "") != "1d":
         return
@@ -2387,6 +2557,13 @@ def build_horizon_bundle(m, now_ms: int, daily_plan: dict | None = None,
     for horizon in ("1M", "1w", "1d", "4h", "1h"):
         existing = (existing_horizons or {}).get(horizon)
         context = {key: bundle[key] for key in parent_order[horizon] if key in bundle}
+        if existing and existing.get("window_open_ms") is not None \
+                and existing.get("window_close_ms") is not None:
+            expected_open, expected_close = window_bounds(horizon, now_ms)
+            if (int(existing["window_open_ms"]) != expected_open
+                    or int(existing["window_close_ms"]) != expected_close
+                    or not expected_open <= int(now_ms) < expected_close):
+                existing = None
         if existing and existing.get("available"):
             status = str(existing.get("plan_status") or existing.get("status") or "")
             if status.upper() == "SUPERSEDED":
@@ -2471,6 +2648,11 @@ def build_horizon_bundle(m, now_ms: int, daily_plan: dict | None = None,
             sim["live_origin"] = round(float(spot), 2)
             sim["current_price"] = round(float(spot), 2)
             sim["live_projection_now_ms"] = int(now_ms)
+            if horizon in ("1d", "4h", "1h"):
+                sim["origin_ms"] = int(now_ms)
+                sim["origin_price"] = round(float(spot), 2)
+                sim["live_origin_ms"] = int(now_ms)
+                sim["live_origin_price"] = round(float(spot), 2)
         apply_active_scenario(
             sim, str(sim.get("plan_status") or sim.get("status") or "SCENARIO A ACTIVE"),
             {name: bundle[name] for name in parent_order[horizon] if name in bundle})

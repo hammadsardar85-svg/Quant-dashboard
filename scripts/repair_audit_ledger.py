@@ -607,11 +607,16 @@ def _load_stores():
 
 
 def main(argv: list[str] | None = None) -> int:
+    from core.framework_lock import require_unlocked, verify_framework_lock
+
+    verify_framework_lock(ROOT)
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true", help="report proposed repairs without writing")
     mode.add_argument("--apply", action="store_true", help="apply repairs and recompute calibration")
     args = parser.parse_args(argv)
+    if args.apply:
+        require_unlocked("Audit ledger repair", ROOT)
     now_ms = time.time_ns() // 1_000_000
     store = papu = None
     store, papu, missing, errors = _load_stores()

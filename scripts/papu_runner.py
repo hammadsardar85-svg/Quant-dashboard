@@ -330,6 +330,9 @@ def run_cycle(now_ms: int | None = None, market=None, memory=None,
 
 
 def main() -> int:
+    from core.framework_lock import verify_framework_lock
+
+    verify_framework_lock(ROOT)
     logging.basicConfig(
         level=os.environ.get("PAPU_LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

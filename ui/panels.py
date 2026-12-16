@@ -3540,7 +3540,7 @@ def qf_daily_decision_html(decision: dict) -> str:
 
 
 def qf_horizon_decision_html(sim: dict, now_ms: int | None = None) -> str:
-    """Render the selected horizon's plain-English decision from its active scenario view."""
+    """Render the selected horizon's locked decision card."""
     from core import qf_horizons
 
     if not sim or not sim.get("available"):
@@ -3573,25 +3573,25 @@ def qf_horizon_decision_html(sim: dict, now_ms: int | None = None) -> str:
     safe_price = card.get("safe_price")
     if safe_price is None:
         safe_price = danger_price
-    close_ms = int(sim.get("window_close_ms") or 0)
-    open_ms = int(sim.get("window_open_ms") or 0)
+    bridge = card.get("higher_tf_bridge") or active.get("higher_tf_bridge") or {}
+    trade_zone = card.get("trade_zone") or active.get("trade_zone") or {}
+    open_ms = int(card.get("window_open_ms") or sim.get("window_open_ms") or 0)
+    close_ms = int(card.get("window_close_ms") or sim.get("window_close_ms") or 0)
+    target_time_ms = (
+        card.get("target_time_ms") or active_target.get("t_ms")
+        or sim.get("exact_target_time_ms"))
+    target_time_pkt = card.get("target_time_pkt") or active_target.get("time_pkt")
+    if not target_time_pkt and target_time_ms:
+        target_time_pkt = qf_horizons._pkt_time(
+            int(target_time_ms), horizon in ("1w", "1M"))
+    if not target_time_pkt:
+        target_time_pkt = sim.get("exact_target_time_pkt")
 
     def money(value) -> str:
-        return fmt_num(value, 0, "$") if value is not None else "—"
+        return fmt_num(value, 2, "$") if value is not None else "—"
 
     def pkt(value: int) -> str:
-        return qf_horizons._pkt_time(value) if value else "— PKT"
-
-    if horizon == "1h":
-        timeframe = f"The active 1-hour window ends at {pkt(close_ms)}."
-    elif horizon == "4h":
-        timeframe = f"The active 4-hour window closes at {pkt(close_ms)}."
-    elif horizon == "1d":
-        timeframe = f"The active 24-hour window runs {pkt(open_ms)} → {pkt(close_ms)}."
-    elif horizon == "1w":
-        timeframe = "The locked weekly roadmap resets Monday at 05:00 PKT."
-    else:
-        timeframe = "The locked monthly roadmap resets on the 1st at 05:00 PKT."
+        return qf_horizons._pkt_time(value, include_date=True) if value else "— PKT"
 
     st_up = str(sim.get("plan_status") or "").upper()
     if "TARGET HIT" in st_up and "TARGET HIT" not in scenario.upper():
@@ -3601,51 +3601,36 @@ def qf_horizon_decision_html(sim: dict, now_ms: int | None = None) -> str:
                  or "TARGET HIT" in scenario.upper())
         else "neutral"
     )
-    body = (
-        f"<p class='ti-wire-head'><strong>Overall bias: {html.escape(bias)}</strong> "
-        f"{chip(html.escape(scenario), sc_tone)}</p>"
-        f"<p class='ti-wire-line'>{html.escape(timeframe)} "
-        f"Active destination: <strong>{money(target_price)}</strong>.</p>"
-        "<div class='ti-grid3'>"
-        + _kv("Safe level",
-             f"Move holds {safe_side} {money(safe_price)}" if safe_price is not None
-             else "No separate safe level is locked.", "up")
-        + _kv("Danger / invalidation",
-             f"Fails {danger_side} {money(danger_price)}" if danger_price is not None
-             else "No separate failure level is locked.", "down")
-        + _kv("Active destination", money(target_price))
-        + "</div>"
+    bias_tone = "up" if bias.lower() == "bullish" else \
+        "down" if bias.lower() == "bearish" else "neutral"
+    window = f"{pkt(open_ms)} → {pkt(close_ms)}"
+    target_time = str(target_time_pkt or "— PKT")
+    target_value = (
+        f"{money(target_price)} <span class='muted'>{html.escape(target_time)}</span>"
     )
-    if horizon == "4h":
-        bridge = active.get("higher_tf_bridge") or {}
-        cap = bridge.get("cap_zone") or {}
-        if cap.get("price") is not None:
-            cap_text = (
-                f"Nearest locked parent: {str(cap.get('horizon') or '').upper()} · "
-                f"{money(cap.get('low'))}–{money(cap.get('high'))} "
-                f"(cap {money(cap.get('price'))})")
-        else:
-            cap_text = str(bridge.get("cap_unavailable_reason")
-                           or "No opposing locked parent cap is active for this direction.")
-        body += (f"<p class='ti-wire-line'><strong>HTF-capped exhaustion zone:</strong> "
-                 f"{html.escape(cap_text)}</p>")
-    if horizon in ("1w", "1M"):
-        zones = card.get("structural_zones") or {}
-        support = zones.get("support") or {}
-        resistance = zones.get("resistance") or {}
-        body += (
-            "<div class='ti-wire-line'><strong>Locked roadmap levels</strong>"
-            f"<p>Hold support {money(support.get('low'))}–{money(support.get('high'))}; "
-            f"break resistance {money(resistance.get('low'))}–{money(resistance.get('high'))}.</p>"
-            f"<p>Confluence support: {html.escape(str(sim.get('higher_tf_alignment') or 'Locked parent context'))}</p>"
-            "</div>"
-        )
-    elif horizon == "1d":
-        body += (
-            f"<p class='muted'>{html.escape(scenario)} is the active 1D plan; "
-            f"the 1D bias is {html.escape(bias)}.</p>")
-    return card_html(title, body, "up" if bias.lower() == "bullish" else
-                     "down" if bias.lower() == "bearish" else "neutral")
+    classification = str(
+        bridge.get("classification") or sim.get("higher_tf_alignment")
+        or "Higher-timeframe bridge unavailable")
+    directive = str(
+        trade_zone.get("directive") or "No active trade-zone directive is locked.")
+    body = (
+        f"<div class='ti-tags'>{chip(title.upper(), 'accent')}"
+        f"{chip(bias, bias_tone)}{chip(scenario, sc_tone)}"
+        f"<span class='muted'>Window · {html.escape(window)}</span></div>"
+        "<div class='ti-grid3'>"
+        + _kv("Locked Target", target_value)
+        + _kv("Safe Zone",
+             f"{html.escape(str(safe_side or '—'))} {money(safe_price)}"
+             if safe_price is not None else "—", "up")
+        + _kv("Hard Invalidation / Danger",
+             f"{html.escape(str(danger_side or '—'))} {money(danger_price)}"
+             if danger_price is not None else "—", "down")
+        + "</div>"
+        + f"<p class='ti-wire-line'><strong>HTF bridge:</strong> "
+        f"{html.escape(classification)} · <strong>Trade directive:</strong> "
+        f"{html.escape(directive)}</p>"
+    )
+    return card_html(title, body, bias_tone)
 
 
 def qf_wire_html(plan: dict, status: str = "on track", trap: str | None = None, live: dict | None = None) -> str:

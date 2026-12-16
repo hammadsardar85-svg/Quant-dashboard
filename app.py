@@ -40,6 +40,10 @@ def _drop_stale_modules() -> None:
 
 _drop_stale_modules()
 
+from core.framework_lock import verify_framework_lock  # noqa: E402
+
+verify_framework_lock()
+
 from core.accuracy import (  # noqa: E402
     majority_direction, mode_scorecard, record_report, summary,
 )
@@ -1567,6 +1571,7 @@ if screen == "qf":
                         and str(_qf_sim["plan_status"]).upper() == "INVALIDATED")):
                 st.error("Both locked scenarios failed. The stored plan is in stand-aside state.")
 
+            panels.render(panels.qf_horizon_decision_html(_qf_sim, now_ms=now_ms))
             _qf_frame_tf = {
                 "1h": "15m", "4h": "1h", "1d": "4h", "1w": "1d", "1M": "1w",
             }[_qf_horizon]

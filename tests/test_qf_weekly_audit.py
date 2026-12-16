@@ -1,4 +1,5 @@
 """Message 8/9: the Sticky Monday Master Plan and the self-audit card."""
+import hashlib
 from types import SimpleNamespace as NS
 
 from core import qf_selfaudit, qf_weekly
@@ -89,7 +90,14 @@ def test_the_self_audit_names_the_miss_and_a_cause_by_rule():
                                    persist=False) is None
 
 
-def test_self_audit_persists_structured_grade_and_lesson_once(tmp_path):
+def test_self_audit_persists_structured_grade_and_lesson_once(tmp_path, monkeypatch):
+    phrase = "unit-test-qf-unlock"
+    monkeypatch.setenv("APPLY_LIVE_RECTIFICATION", "true")
+    monkeypatch.setenv("QF_UNLOCK_PASSPHRASE", phrase)
+    monkeypatch.setenv(
+        "QF_UNLOCK_PASSPHRASE_SHA256",
+        hashlib.sha256(phrase.encode("utf-8")).hexdigest(),
+    )
     store = Store(":memory:")
     memory = tmp_path / "trader_memory.json"
     row = _row(83_640, 79_100, high_hit=False, low_hit=True)

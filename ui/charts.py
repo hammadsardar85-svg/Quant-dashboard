@@ -544,6 +544,8 @@ def qf_horizon_chart_payload(sim: dict, frame, dark: bool = True, signal: bool =
             continue
         if t_ms <= projection_start_ms:
             continue
+        if window_close_ms and t_ms > window_close_ms:
+            continue
         t = t_ms // 1000
         path.append({"time": t, "value": chart_value})
         for values, target in (
@@ -566,16 +568,24 @@ def qf_horizon_chart_payload(sim: dict, frame, dark: bool = True, signal: bool =
             "price", sim.get("exact_target_price"))
     exact_target = _f(exact_target)
     if path and exact_target is not None:
+        if window_close_ms:
+            if path[-1]["time"] < window_close_ms // 1000:
+                path.append({"time": window_close_ms // 1000, "value": exact_target})
+            else:
+                path[-1]["time"] = window_close_ms // 1000
         path[-1]["value"] = exact_target
     last_real = candles[-1]["time"] if candles else projection_start
     future = [x["time"] for x in path if x["time"] > last_real]
     projected_candles = []
+    projected_indices = []
     for index, candle in enumerate(source_candles):
         try:
             candle_ms = int(candle.get("timestamp_ms") or candle.get("t_ms") or 0)
         except (TypeError, ValueError, OverflowError):
             continue
-        if candle_ms <= projection_start_ms:
+        if window_open_ms and candle_ms < window_open_ms:
+            continue
+        if window_close_ms and candle_ms > window_close_ms:
             continue
         prices = {
             key: _f(candle.get(key))
@@ -596,8 +606,20 @@ def qf_horizon_chart_payload(sim: dict, frame, dark: bool = True, signal: bool =
             **prices,
             "timePkt": str(candle.get("time_pkt") or ""),
         })
+        projected_indices.append(index)
+    def full_band(values):
+        points = []
+        for index, candle in zip(projected_indices, projected_candles):
+            value = _f(values[index]) if index < len(values) else None
+            if value is not None:
+                points.append({"time": candle["time"], "value": value})
+        return points
+
+    band68_h, band68_l = full_band(band68_hi), full_band(band68_lo)
+    band95_h, band95_l = full_band(band95_hi), full_band(band95_lo)
+    band997_h, band997_l = full_band(band997_hi), full_band(band997_lo)
     chart_end_ms = window_close_ms
-    if chart_end_ms <= projection_start_ms:
+    if chart_end_ms <= 0:
         stored_times = [
             int(value) for value in timestamps
             if _f(value) is not None and int(value) > projection_start_ms
@@ -646,10 +668,10 @@ def qf_horizon_chart_payload(sim: dict, frame, dark: bool = True, signal: bool =
         badge for badge in (
             {"price": exact_target, "title": "Exact Destination", "color": p["accent"]}
             if exact_target is not None else None,
-            end_badge(band68_h, "sigma1_up", p["up"]),
-            end_badge(band68_l, "sigma1_dn", p["up"]),
-            end_badge(band95_h, "sigma2_up", p["muted"]),
-            end_badge(band95_l, "sigma2_dn", p["muted"]),
+            end_badge(band68_h, "+1σ", p["up"]),
+            end_badge(band68_l, "−1σ", p["down"]),
+            end_badge(band95_h, "+2σ", p["up"]),
+            end_badge(band95_l, "−2σ", p["down"]),
         ) if badge is not None
     ]
     lines = []
@@ -677,6 +699,8 @@ def qf_horizon_chart_payload(sim: dict, frame, dark: bool = True, signal: bool =
             "now": cutoff_ms // 1000 if cutoff_ms else projection_start,
             "origin": projection_start,
             "anchorPrice": origin_price,
+            "anchorOpen": window_open_ms // 1000 if window_open_ms else 0,
+            "anchorClose": window_close_ms // 1000 if window_close_ms else 0,
             "windowClose": chart_end_ms // 1000}
 
 
@@ -711,33 +735,44 @@ def build_qf_projected_candles_chart_html(sim: dict, frame, dark: bool = True, h
         return datetime.fromtimestamp(
             (int(value) + 5 * 60 * 60 * 1000) / 1000,
             timezone.utc,
-        ).strftime("%Y-%m-%d %H:%M PKT")
+        ).strftime("%d %b %H:%M PKT")
 
-    invalidation_a = (
-        sim.get("invalidation_a")
-        or (sim.get("scenario_a") or {}).get("invalidation_a")
-        or sim.get("invalidation") or {}
-    )
-    invalidation_b = (
-        sim.get("invalidation_b")
-        or (sim.get("scenario_b_plan") or {}).get("invalidation_b")
-        or {}
-    )
+    active_invalidation = active_view.get("invalidation")
+    if not active_invalidation:
+        active_invalidation = (
+            sim.get("invalidation_b")
+            or (sim.get("scenario_b_plan") or {}).get("invalidation_b")
+            if scenario_b_active else
+            sim.get("invalidation_a")
+            or (sim.get("scenario_a") or {}).get("invalidation")
+            or sim.get("invalidation")
+        )
+    if isinstance(active_invalidation, dict):
+        direction = str(
+            active_view.get("direction") or sim.get("directional_regime") or ""
+        ).upper()
+        preferred_side = "below" if direction in {"BULLISH", "UP", "LONG"} else (
+            "above" if direction in {"BEARISH", "DOWN", "SHORT"} else None
+        )
+        invalidation_price = _f(
+            active_invalidation.get(preferred_side)
+            if preferred_side else None
+        )
+        if invalidation_price is None:
+            invalidation_price = next(
+                (_f(active_invalidation.get(side)) for side in ("below", "above")
+                 if _f(active_invalidation.get(side)) is not None),
+                None,
+            )
+    else:
+        invalidation_price = _f(active_invalidation)
     high = active_view.get("projected_high") or sim.get("projected_high") or {}
     low = active_view.get("projected_low") or sim.get("projected_low") or {}
-    exact_price = (active_view.get("target") or {}).get("price")
-    if exact_price is None:
-        exact_price = sim.get("exact_target_price")
-    if exact_price is None:
-        exact_price = (sim.get("scenario_a") or {}).get("exact_target_price")
-    exact_time = sim.get("exact_target_time_ms")
-    if exact_time is None:
-        exact_time = (sim.get("scenario_a") or {}).get("exact_target_time_ms")
-    if exact_time is None:
-        exact_time = (sim.get("projected_close") or {}).get("t_ms")
+    window_open_ms = int(sim.get("window_open_ms") or 0)
+    window_close_ms = int(sim.get("window_close_ms") or 0)
 
-    lines, badges = [], []
-    def add_line(label, price, kind, color, stamp=""):
+    lines, badges, markers = [], [], []
+    def add_line(label, price, kind, color, stamp="", time_ms=None, badge_color=None):
         numeric = _f(price)
         if numeric is None or not math.isfinite(float(numeric)):
             return
@@ -745,46 +780,63 @@ def build_qf_projected_candles_chart_html(sim: dict, frame, dark: bool = True, h
         lines.append({
             "price": float(numeric), "kind": kind, "color": color,
             "style": "solid", "title": title,
+            "time": int(time_ms) // 1000 if time_ms else None,
         })
         badges.append({
-            "price": float(numeric), "title": title, "color": color,
+            "price": float(numeric), "title": label, "color": badge_color or color,
+            "kind": kind,
         })
+        if time_ms and kind in {"high", "low"}:
+            marker_price = f"${float(numeric):,.2f}"
+            markers.append({
+                "time": int(time_ms) // 1000, "price": float(numeric),
+                "position": "belowBar" if kind == "low" else "aboveBar",
+                "shape": "circle", "color": badge_color or color,
+                "text": f"{label} {marker_price} · {stamp or pkt_time(time_ms)}",
+            })
 
-    def add_invalidation(levels, label, kind):
-        for side, price in (levels or {}).items():
-            add_line(
-                f"{label} ({side})", price, kind, payload["theme"]["down"])
-
-    add_invalidation(invalidation_a, "Invalidation A", "invalidation")
-    add_invalidation(invalidation_b, "Invalidation B", "invalidationB")
+    add_line("Invalidation", invalidation_price, "invalidation", "#DC2626",
+             badge_color="#DC2626")
     add_line("Projected High", high.get("price"), "high", payload["theme"]["up"],
-             pkt_time(high.get("t_ms")))
+             pkt_time(high.get("t_ms")), high.get("t_ms"), "#64748B")
     add_line("Projected Low", low.get("price"), "low", payload["theme"]["up"],
-             pkt_time(low.get("t_ms")))
-    add_line("Exact Target", exact_price, "exactTarget", payload["theme"]["accent"],
-             pkt_time(exact_time))
-
-    zones = sim.get("trade_zones") or {}
-    projected_times = [item["time"] for item in payload["projectedCandles"]]
-    zone_start = payload["origin"]
-    zone_end = max(projected_times, default=zone_start)
-    boxes = []
-    for zone_key, label, color in (
-        ("short_zone", "Short Reversal Zone", payload["theme"]["down"]),
-        ("long_zone", "Long Reversal Zone", payload["theme"]["up"]),
-    ):
-        zone = zones.get(zone_key) or {}
-        zone_low, zone_high = _f(zone.get("low")), _f(zone.get("high"))
-        if (zone_low is None or zone_high is None or not math.isfinite(float(zone_low))
-                or not math.isfinite(float(zone_high)) or zone_low > zone_high):
-            continue
-        boxes.append({
-            "t1": zone_start, "t2": zone_end,
-            "p1": float(zone_low), "p2": float(zone_high),
-            "kind": "resistance" if zone_key == "short_zone" else "support",
-        })
-        add_line(f"{label} low", zone_low, "reversalZone", color)
-        add_line(f"{label} high", zone_high, "reversalZone", color)
+             pkt_time(low.get("t_ms")), low.get("t_ms"), "#64748B")
+    trade_zones = sim.get("trade_zones") or {}
+    long_zone = trade_zones.get("long_zone") or {}
+    raw_low_invalidation = long_zone.get("invalidation")
+    if isinstance(raw_low_invalidation, dict):
+        low_invalidation = _f(
+            raw_low_invalidation.get("below")
+            or raw_low_invalidation.get("price")
+            or raw_low_invalidation.get("above")
+        )
+    else:
+        low_invalidation = _f(raw_low_invalidation)
+    if low_invalidation is None:
+        band95_low = active_view.get("band95_low") or sim.get("band95_low") or []
+        timestamps = active_view.get("timestamps") or sim.get("timestamps") or []
+        low_time = _f(low.get("t_ms")) or float(window_close_ms)
+        candidates = []
+        for index, value in enumerate(band95_low):
+            number = _f(value)
+            if number is None:
+                continue
+            try:
+                stamp_ms = int(timestamps[index]) if index < len(timestamps) else 0
+            except (TypeError, ValueError, OverflowError):
+                stamp_ms = 0
+            if stamp_ms and window_open_ms <= stamp_ms <= window_close_ms:
+                candidates.append((abs(stamp_ms - low_time), number))
+        low_invalidation = min(candidates, default=(0, None), key=lambda item: item[0])[1]
+        if low_invalidation is None:
+            low_invalidation = next(
+                (_f(value) for value in reversed(band95_low) if _f(value) is not None),
+                None,
+            )
+    add_line(
+        "Projected Low Invalidation", low_invalidation, "lowInvalidation",
+        "#D97706", badge_color="#D97706",
+    )
 
     payload.update({
         "candles": [],
@@ -803,8 +855,9 @@ def build_qf_projected_candles_chart_html(sim: dict, frame, dark: bool = True, h
         "previousWindow": None,
         "dealerLevels": [],
         "axisBadges": badges,
+        "markers": markers,
         "lines": lines,
-        "boxes": boxes,
+        "boxes": [],
     })
     payload["projectedOnly"] = True
     p = palette(dark, signal)

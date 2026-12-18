@@ -145,3 +145,4 @@
   No additional clear bug was found in the scoped audit categories.
 - Accuracy targets remain 58–65% directional, 65–72% 68%-band,
   93–97% 95%-band, 0 wick-only invalidations, and `write_lag_ms < 10000`.
+- Post-audit code commit: `df69629 Fix 4h step ranges and HIT audit mistakes`.

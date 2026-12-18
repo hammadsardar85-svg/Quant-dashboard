@@ -193,3 +193,23 @@
   `3bc0072a658be1915dbe3a5ae376ae06640da2e84030d237888bcdfb835eb0c9`;
   restoring only UI/test files does not modify locked forecast files.
 - Revert commit: `91b337c Revert 75e8755 UI changes to restore aligned timeframe display`.
+
+## 2026-12-18 Forecast Refresh and Calibration Fixes
+
+- The QF browser view now displays only persisted current-window active rows.
+  Missing rows show `Missing anchored plan — waiting for worker`; the page no
+  longer builds live bundles to fill gaps.
+- `audit_only` horizon builds use neutral sigma, drift, velocity-elasticity,
+  and factor-weight calibration inputs without changing historical Turso state.
+- Worker-side plan refusals now emit warnings with the concrete reason. Plan
+  origin remains the exact window-open candle open, or the prior closed candle
+  close if the exact opening candle is absent; it is not live spot. The 2%
+  comparison only runs when the exact opening candle is present.
+- Parent gamma/context inheritance remains dead: `build_horizon` resets
+  `higher_tf_context` to `{}` before any parent reads. No gamma/context math was
+  changed.
+- Focused validation: 243 tests passed; `git diff --check` clean; framework lock
+  verified. Lock SHA for `core/qf_horizons.py`:
+  `ca7caf99c73215113ba7b8b775a2d247b71cdd1df334dbe00d169ebf681f0c4e`;
+  combined SHA `36154487eebf4d53e61a971e490e0f8b56f97d56a43162e7758449d557639a94`.
+- Fix commit: `e2a217340fd22852272c7808bd62ed540829f665`.

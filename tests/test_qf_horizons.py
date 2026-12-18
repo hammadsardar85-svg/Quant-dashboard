@@ -2121,7 +2121,7 @@ def test_scenario_b_syncs_steps_chart_and_horizon_decision(
     assert any(badge["title"] == "Exact Destination"
                for badge in chart["axisBadges"])
     assert "SCENARIO B ACTIVE" in table
-    assert f"{direction.title()} Expansion" in table
+    assert "Reversal / Expansion" in table
     assert "Scenario B" in decision and direction.title() in decision
     assert "Bearish Rejection / Sweep" not in table
 
@@ -2141,8 +2141,7 @@ def test_each_horizon_tab_renders_its_own_decision_card():
         assert sim["decision_card"]["active_scenario"] in card
         assert "Final Destination" in card and "Safe Zone" in card
         assert "Hard Invalidation / Danger" in card
-        assert "HTF bridge" not in card
-        assert "Higher-timeframe bridge" not in card
+        assert "HTF bridge" in card and "Final destination:" in card
         assert "Trade directive" not in card
         assert "No active trade" not in card
     assert "Window ·" in panels.qf_horizon_decision_html(bundle["1w"])
@@ -2194,19 +2193,21 @@ def test_decision_card_prefers_locked_card_and_falls_back_to_legacy_active_view(
     assert "4H DECISION" in rendered
     assert "Bearish" in rendered and "Scenario A" in rendered
     assert "$123.45" in rendered and "$99.00" not in rendered
-    assert "HTF bridge" not in rendered
-    assert "COUNTER-TREND MOVE INSIDE LOCKED HTF" not in rendered
+    assert f"by {qf_horizons._pkt_time(closed)}" in rendered
+    assert "COUNTER-TREND MOVE INSIDE LOCKED HTF" in rendered
+    assert "Final destination:" in rendered
     assert "Trade directive" not in rendered
     assert "Wait for rejection at the locked short zone." not in rendered
 
     legacy = dict(sim)
     legacy.pop("decision_card")
     legacy_rendered = panels.qf_horizon_decision_html(legacy, now_ms=now_ms)
+    assert "Final destination:" in legacy_rendered
     assert "Trade directive" not in legacy_rendered
     assert "Fallback active-view directive." not in legacy_rendered
-    assert "FALLBACK HTF CLASSIFICATION" not in legacy_rendered
-    assert "HTF bridge" not in legacy_rendered
+    assert "FALLBACK HTF CLASSIFICATION" in legacy_rendered
     assert "$99.00" in legacy_rendered
+    assert f"by {qf_horizons._pkt_time(closed)}" in legacy_rendered
     app_source = (Path(__file__).resolve().parents[1] / "app.py").read_text(
         encoding="utf-8")
     assert "This plan does not cover the current time." not in app_source
@@ -2771,17 +2772,14 @@ def test_four_hour_step_table_uses_one_hour_candle_ranges():
             "low": 43449.0,
             "close": 43480.0,
             "direction": "Bearish",
-            "candle_type": "Bearish Rejection / Sweep",
             "volatility": "Moderate",
-            "high_time_ms": end_ms - 50 * 60_000,
-            "low_time_ms": end_ms,
+            "high_time_ms": end_ms - 15 * 60_000,
+            "low_time_ms": end_ms - 45 * 60_000,
         }],
     })
     assert "H1 · 05:00–06:00 PKT" in rendered
     assert "H1 · 06:00–10:00 PKT" not in rendered
-    assert "Bearish Rejection" in rendered
-    assert "H→L" in rendered
-    assert "Bearis/h" not in rendered
+    assert "L→H" in rendered
 
 
 def test_live_horizon_windows_and_projection_steps_at_1942_pkt():

@@ -171,3 +171,24 @@
   `07ad08a2f85a50fcaeceaada0db0c25da7ac1c690e918c1892519bf33a06f222`,
   combined SHA `3bc0072a658be1915dbe3a5ae376ae06640da2e84030d237888bcdfb835eb0c9`.
 - PKT/UI follow-up commit: `75e8755 Make Quant Forecast UI strictly PKT and compact`.
+
+## 2026-12-18 Timeframe UI Alignment Restore
+
+- `75e8755` and its checkpoint commit `4a8fc98` caused horizontal overflow
+  and vertical/mid-word wrapping (`VO`, crushed `HIGH` / `LOW` / `CLOSE`) and
+  altered multi-timeframe UI alignment. Reverted only
+  `ui/panels.py`, `tests/test_qf_horizons.py`, and `tests/test_local_time.py`
+  to the exact `75e8755^` state. This preserves `df69629` ("Fix 4h step ranges
+  and HIT audit mistakes") and all math/policy commits.
+- Latest pre-revert commits: `4a8fc98` (PKT checkpoint),
+  `75e8755` (PKT/compact UI), `dffcb79` (audit checkpoint), and
+  `df69629` (4h step-range/HIT fix). The revert commit SHA will be appended
+  after it is created.
+- Turso `1w`/`1M` rerun remains pending: `TURSO_DATABASE_URL`,
+  `TURSO_AUTH_TOKEN`, and `QF_UNLOCK_PASSPHRASE` are not present in this
+  environment. Do not mock credentials or mutate `qf_calibration_state`.
+  The legacy pre-`5c2913d` 1w and 1M rows are not confirmed replaced;
+  leave `1h`/`4h`/`1d` untouched when the scoped refresh is run.
+- Framework lock verified before revert: combined SHA
+  `3bc0072a658be1915dbe3a5ae376ae06640da2e84030d237888bcdfb835eb0c9`;
+  restoring only UI/test files does not modify locked forecast files.

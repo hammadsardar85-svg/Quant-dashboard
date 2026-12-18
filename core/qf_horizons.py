@@ -34,6 +34,7 @@ BAND_LOW, BAND_HIGH = 16.0, 84.0
 STUDENT_DF = 4.5
 SPOT_OUTLIER_LIMIT = 0.15
 DIRECTION_DEADBAND = 0.05
+DIRECTION_CONVICTION_THRESHOLD = 0.10
 log = logging.getLogger(__name__)
 
 
@@ -161,6 +162,29 @@ def _direction_from_drift(net_drift: float) -> str:
     return "neutral"
 
 
+def _direction_with_mc_agreement(
+        raw_net_score: float, origin: float,
+        mc_median_close: float) -> tuple[str, str]:
+    if abs(raw_net_score) < DIRECTION_CONVICTION_THRESHOLD:
+        return "neutral", "weak_score"
+    mc_move = mc_median_close - origin
+    if mc_move == 0.0 or raw_net_score * mc_move <= 0.0:
+        return "neutral", "mc_median_disagrees"
+    return ("bullish" if raw_net_score > 0 else "bearish"), "directional_agreement"
+
+
+def _centered_skewed_innovations(student: np.ndarray,
+                                  skew_tail: float) -> np.ndarray:
+    if not skew_tail:
+        return student
+    z = student - skew_tail * np.abs(student)
+    z -= np.mean(z, axis=0, keepdims=True)
+    scale = np.std(z, axis=0, keepdims=True)
+    if not np.isfinite(scale).all() or np.any(scale <= 0.0):
+        raise ValueError("Skewed Monte Carlo innovations have invalid variance.")
+    return z / scale
+
+
 def _active_sigma_level(active_sigma_band: str | None) -> int:
     try:
         value = float(str(active_sigma_band or "1σ").replace("σ", "").strip())
@@ -174,14 +198,23 @@ def _active_sigma_level(active_sigma_band: str | None) -> int:
 
 
 def _primary_target_from_bands(sim: dict) -> tuple[float | None, str]:
-    regime = _direction_from_drift(float(sim.get("net_drift") or 0.0))
+    net_drift = float(sim.get("net_drift") or 0.0)
+    origin = _finite(sim.get("origin"))
+    mc_median_close = _finite(sim.get("mc_median_close"))
+    attribution = sim.get("factor_attribution") or {}
+    raw_score = _finite(attribution.get("raw_net_score"))
+    if mc_median_close is not None and origin is not None:
+        regime, _ = _direction_with_mc_agreement(
+            net_drift if raw_score is None else raw_score,
+            origin, mc_median_close)
+    else:
+        regime = _direction_from_drift(net_drift)
     if regime == "neutral":
         close = (sim.get("projected_close") or {}).get("price")
         return (float(close) if close is not None else None), "NEUTRAL"
     side = "UP" if regime == "bullish" else "DOWN"
     endpoint = sim.get("projected_high" if side == "UP" else "projected_low") or {}
     exact = sim.get("exact_target_price")
-    origin = _finite(sim.get("origin"))
     exact_is_directional = (
         exact is not None and origin is not None
         and (float(exact) > origin if side == "UP" else float(exact) < origin)
@@ -835,7 +868,7 @@ def _factor_scores(df: pd.DataFrame, m, spec: HorizonSpec, iv_skew: float | None
     raw = {
         "Momentum": (momentum, "multi-bar log-return momentum"),
         "Value Area": (value_score, "position relative to POC and value area"),
-        "Taker Delta": (flow_score, "24-bar taker buy/sell imbalance"),
+        "Taker Delta": (flow_score, "8-bar taker buy/sell imbalance"),
         "Open Interest": (oi_score, "OI change aligned or opposed to price move"),
         "Funding": (funding_score, "funding stretched against the crowd"),
         "IV Skew": (skew_score, "positive put skew reads downside fear"),
@@ -1109,12 +1142,17 @@ def _precommit_scenarios(sim: dict) -> None:
     b_close = round(0.80 * float(b_target["price"]) + 0.20 * origin, 2)
     scenario_a = {
         "direction": direction,
+        "conviction_status": str(sim.get("conviction_status") or "directional_agreement"),
         "sigma_band": str(sim.get("active_sigma_band") or "1σ"),
         "exact_target_price": float(sim.get("exact_target_price") or close),
         "exact_target_time_pkt": str(sim.get("exact_target_time_pkt") or "—"),
         "expected_close": round(float(close), 2),
         "invalidation": invalidation_a,
         "invalidation_a": invalidation_a,
+        "path_crosses_invalidation": bool(sim.get("path_crosses_invalidation")),
+        "path_closes_beyond_invalidation": bool(
+            sim.get("path_closes_beyond_invalidation")),
+        "path_invalidation_warning": sim.get("path_invalidation_warning"),
         "projected_high": json_safe_copy(high),
         "projected_low": json_safe_copy(low),
         "projected_close": json_safe_copy(sim.get("projected_close") or {}),
@@ -1837,6 +1875,35 @@ def _enforce_projected_wicks(candles: list[dict]) -> None:
         ), 2)
 
 
+def _set_path_invalidation_status(sim: dict) -> None:
+    candles = sim.get("projected_candles") or []
+    invalidation = sim.get("invalidation") or {}
+    crossed = False
+    closed_beyond = False
+    for side, raw_level in invalidation.items():
+        level = _finite(raw_level)
+        if side not in ("above", "below") or level is None:
+            continue
+        extreme_key = "high" if side == "above" else "low"
+        for candle in candles:
+            extreme = _finite(candle.get(extreme_key))
+            close = _finite(candle.get("close"))
+            if extreme is not None:
+                crossed |= extreme >= level if side == "above" else extreme <= level
+            if close is not None:
+                closed_beyond |= close >= level if side == "above" else close <= level
+    sim["path_crosses_invalidation"] = bool(crossed)
+    sim["path_closes_beyond_invalidation"] = bool(closed_beyond)
+    sim["path_invalidation_warning"] = (
+        "Projected Scenario A candles close beyond invalidation A; "
+        "closed-market-candle confirmation still governs."
+        if closed_beyond else
+        "Projected Scenario A wicks cross invalidation A; "
+        "closed-market-candle confirmation still governs."
+        if crossed else None
+    )
+
+
 def _sync_horizon_outputs(sim: dict) -> None:
     candles = sim.get("projected_candles") or []
     if not candles:
@@ -1872,8 +1939,19 @@ def _sync_horizon_outputs(sim: dict) -> None:
                 abs(net_drift), DIRECTION_DEADBAND + 0.001)
             sim["net_drift"] = round(net_drift, 3)
             regime = master_regime
-    sim["directional_regime"] = regime
     attribution = sim.get("factor_attribution")
+    mc_median_close = _finite(sim.get("mc_median_close"))
+    conviction_status = "directional_agreement"
+    if mc_median_close is not None:
+        raw_score = _finite(
+            (attribution or {}).get("raw_net_score")
+            if isinstance(attribution, dict) else None)
+        if raw_score is None:
+            raw_score = net_drift
+        regime, conviction_status = _direction_with_mc_agreement(
+            raw_score, origin, mc_median_close)
+        sim["conviction_status"] = conviction_status
+    sim["directional_regime"] = regime
     if isinstance(attribution, dict):
         attribution["net_score"] = round(net_drift, 3)
         attribution["regime"] = regime
@@ -1886,6 +1964,7 @@ def _sync_horizon_outputs(sim: dict) -> None:
     else:
         sim["primary_target_side"] = "NEUTRAL"
         sim["invalidation"] = {"above": round(origin + max(abs(origin) * 0.005, 0.01), 2)}
+    _set_path_invalidation_status(sim)
     _sync_primary_target(sim)
     sim["step_breakdown"] = _step_breakdown(
         str(sim.get("horizon") or "4h"), candles, sim.get("volatility_schedule") or {})
@@ -3033,9 +3112,7 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
 
     student = rng.standard_t(STUDENT_DF, (PATHS, total_substeps))
     student /= math.sqrt(STUDENT_DF / (STUDENT_DF - 2.0))
-    z = student
-    if skew_tail:
-        z = z - skew_tail * np.abs(z)
+    z = _centered_skewed_innovations(student, skew_tail)
 
     funding_stretched = abs(factors["Funding"]["score"]) >= 0.60
     oi_stretched = abs(factors["Open Interest"]["score"]) >= 0.60
@@ -3076,6 +3153,12 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     running_high = prices.max(axis=1)
     running_low = prices.min(axis=1)
     median_endpoint = float(np.percentile(endpoints[:, -1], 50.0))
+    regime, conviction_status = _direction_with_mc_agreement(
+        raw_net_score, origin, median_endpoint)
+    primary_side = (
+        "UP" if regime == "bullish" else
+        "DOWN" if regime == "bearish" else "NEUTRAL"
+    )
     high_extreme = float(np.percentile(running_high, 84.0))
     low_extreme = float(np.percentile(running_low, 16.0))
     target_log_move = math.log(median_endpoint / origin)
@@ -3212,22 +3295,6 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     lo_t = int(projected_low_candle["end_ms"])
     projected_close_price = float(projected_candles[-1]["close"])
     projected_close_time = int(projected_candles[-1]["end_ms"])
-    if regime == "bullish" and projected_close_price < origin:
-        projected_close_price = round(origin + max(0.01, origin * 0.001), 2)
-        min_wick = max(0.35 * float(sigmas[-1]) * abs(projected_close_price), 0.01)
-        projected_candles[-1]["close"] = projected_close_price
-        projected_candles[-1]["high"] = round(max(
-            float(projected_candles[-1]["high"]), projected_close_price + min_wick), 2)
-        projected_candles[-1]["bullish"] = True
-        projected_candles[-1]["projected_close_label"] = f"Close ~${projected_close_price:,.0f}"
-    elif regime == "bearish" and projected_close_price > origin:
-        projected_close_price = round(origin - max(0.01, origin * 0.001), 2)
-        min_wick = max(0.35 * float(sigmas[-1]) * abs(projected_close_price), 0.01)
-        projected_candles[-1]["close"] = projected_close_price
-        projected_candles[-1]["low"] = round(min(
-            float(projected_candles[-1]["low"]), projected_close_price - min_wick), 2)
-        projected_candles[-1]["bullish"] = False
-        projected_candles[-1]["projected_close_label"] = f"Close ~${projected_close_price:,.0f}"
 
     volatility_buffer = 1.5 * abs(origin) * math.sqrt(sum(s * s for s in sigmas[:steps]))
     if horizon == "1h":
@@ -3391,6 +3458,8 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         **velocity,
         "primary_target_side": primary_side,
         "primary_target_price": round(primary_price, 2),
+        "mc_median_close": round(median_endpoint, 2),
+        "conviction_status": conviction_status,
         "exact_target_price": round(projected_close_price, 2),
         "exact_target_time_ms": projected_close_time,
         "exact_target_time_pkt": _pkt_time(projected_close_time, horizon == "1w"),
@@ -3464,6 +3533,7 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         elif primary_side == "DOWN" and result["invalidation"].get("above") is not None:
             result["invalidation"]["above"] = round(max(
                 float(result["invalidation"]["above"]), origin + volatility_buffer), 2)
+    _set_path_invalidation_status(result)
     invalidation = result["invalidation"]
     if horizon == "1w":
         _weekly_velocity_blocks(result, now_ms)

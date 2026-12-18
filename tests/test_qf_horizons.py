@@ -54,6 +54,40 @@ def _frame(count: int, bar_ms: int, seed: int = 7) -> pd.DataFrame:
     })
 
 
+def _upsample_frame(frame: pd.DataFrame, source_ms: int,
+                    target_ms: int) -> pd.DataFrame:
+    if source_ms % target_ms:
+        raise ValueError("Target candle interval must divide the source interval.")
+    factor = source_ms // target_ms
+    records = []
+    for row in frame.to_dict("records"):
+        for offset in range(factor):
+            records.append({
+                **row,
+                "timestamp": int(row["timestamp"]) + offset * target_ms,
+            })
+    return pd.DataFrame(records)
+
+
+def _grading_frames(horizon: str, frame: pd.DataFrame,
+                    source_ms: int) -> dict[str, pd.DataFrame]:
+    target_tf = {
+        "1h": "15m", "4h": "15m", "1d": "1h", "1w": "4h", "1M": "1d",
+    }[horizon]
+    target_ms = {
+        "15m": 900_000, "1h": HOUR, "4h": 4 * HOUR, "1d": DAY,
+    }[target_tf]
+    source_tf = {
+        900_000: "15m", HOUR: "1h", 4 * HOUR: "4h", DAY: "1d",
+    }[source_ms]
+    if source_ms == target_ms:
+        return {target_tf: frame}
+    return {
+        target_tf: _upsample_frame(frame, source_ms, target_ms),
+        source_tf: frame,
+    }
+
+
 def _market(iv: float | None = 55.0, skew: float | None = 3.0) -> MarketSnapshot:
     frames = {
         "15m": _frame(500, 900_000),
@@ -312,7 +346,8 @@ def test_signed_drift_scaling_and_path_pivots_are_realistic(monkeypatch):
     sim = qf_horizons.build_horizon("1d", _market(), 1_700_100_000_000)
 
     move = abs(sim["projected_close"]["price"] / sim["origin"] - 1.0)
-    assert 0.008 <= move <= 0.015
+    assert 0.003 <= move <= 0.015
+    assert sim["exact_target_price"] == sim["mc_median_close"]
     assert sim["net_drift"] == pytest.approx(-0.2, abs=0.001)
     assert sim["directional_regime"] == "bearish"
     assert sim["scenario_a"]["direction"] == "BEARISH"
@@ -1978,7 +2013,7 @@ def test_closed_window_grading_uses_immutable_initial_projection_baseline():
     outcome = grade_horizon_forecast(
         {"horizon": "4h", "window_open_ms": opened,
          "window_close_ms": closed, "created_ms": opened, "payload": payload},
-        {"1h": frame})
+        _grading_frames("4h", frame, HOUR))
     assert outcome["projected_high"] == 110.0
     assert outcome["projected_low"] == 90.0
 
@@ -2577,7 +2612,7 @@ def test_closed_window_grading_records_quantified_scenario_b_hit():
     outcome = grade_horizon_forecast(
         {"horizon": "4h", "window_open_ms": opened,
          "window_close_ms": closed, "created_ms": opened, "payload": payload},
-        {"1h": frame})
+        _grading_frames("4h", frame, HOUR))
 
     assert outcome["invalidation_a_breached"] is True
     assert outcome["scenario_a_hit"] is False
@@ -3379,16 +3414,25 @@ def test_persist_and_grade_closes_due_daily_rows(monkeypatch):
     store.close()
 
 
-def test_one_hour_bullish_close_and_invalidation_are_directionally_consistent(monkeypatch):
-    monkeypatch.setattr(qf_horizons, "_direction_from_drift", lambda _drift: "bullish")
+def test_one_hour_close_and_invalidation_match_the_mc_direction():
     sim = qf_horizons.build_horizon("1h", _market(), 1_700_100_000_000)
 
-    assert sim["directional_regime"] == "bullish"
-    assert sim["projected_close"]["price"] >= sim["origin"]
-    assert sim["invalidation_a"]["below"] <= sim["origin"] - max(
-        sim["origin"] * 0.0025,
-        2.5 * sim["expected_step_sigma"] * sim["origin"],
-    )
+    assert sim["exact_target_price"] == sim["mc_median_close"]
+    mc_move = sim["mc_median_close"] - sim["origin"]
+    if sim["directional_regime"] == "bullish":
+        assert mc_move >= 0
+        assert sim["invalidation_a"]["below"] <= sim["origin"] - max(
+            sim["origin"] * 0.0025,
+            2.5 * sim["expected_step_sigma"] * sim["origin"],
+        )
+    elif sim["directional_regime"] == "bearish":
+        assert mc_move <= 0
+        assert sim["invalidation_a"]["above"] >= sim["origin"] + max(
+            sim["origin"] * 0.0025,
+            2.5 * sim["expected_step_sigma"] * sim["origin"],
+        )
+    else:
+        assert sim["directional_regime"] == "neutral"
 
 
 def test_all_horizon_payloads_are_json_safe_and_breakdowns_complete():
@@ -3974,7 +4018,7 @@ def test_target_hit_with_held_invalidation_is_a_scenario_a_win():
     outcome = grade_horizon_forecast({
         "horizon": "4h", "window_open_ms": opened,
         "window_close_ms": closed, "payload": payload,
-    }, {"1h": frame})
+    }, _grading_frames("4h", frame, HOUR))
 
     assert outcome["target_hit"] is True
     assert outcome["invalidation_held"] is True
@@ -4007,7 +4051,7 @@ def test_exact_directional_target_touch_is_scenario_a_hit_without_extra_confirma
     outcome = grade_horizon_forecast({
         "horizon": "4h", "window_open_ms": opened,
         "window_close_ms": closed, "payload": payload,
-    }, {"1h": frame})
+    }, _grading_frames("4h", frame, HOUR))
 
     assert outcome["exact_target_touched"] is True
     assert outcome["target_hit"] is True
@@ -4043,7 +4087,7 @@ def test_countertrend_entry_zone_sweep_is_not_a_scenario_a_target(
     outcome = grade_horizon_forecast({
         "horizon": "4h", "window_open_ms": opened,
         "window_close_ms": opened + 3 * HOUR, "payload": payload,
-    }, {"1h": frame})
+    }, _grading_frames("4h", frame, HOUR))
 
     assert outcome["exact_target_touched"] is False
     assert outcome["target_hit"] is False
@@ -4065,7 +4109,8 @@ def test_horizon_grade_starts_at_window_open_and_uses_daily_monthly_candles():
                "invalidation": {"below": 80.0}}
     outcome = grade_horizon_forecast({"horizon": "4h", "window_open_ms": 0,
                                       "window_close_ms": 5 * HOUR, "created_ms": 2 * HOUR,
-                                      "payload": payload}, {"1h": hourly})
+                                      "payload": payload},
+                                      _grading_frames("4h", hourly, HOUR))
     assert outcome["high"] == 900.0
     assert outcome["actual_start_ms"] == 0
     assert outcome["actual_end_ms"] == 5 * HOUR
@@ -4109,7 +4154,7 @@ def test_direction_is_graded_against_origin_inside_the_68_percent_band():
         "horizon": "4h", "window_open_ms": opened,
         "window_close_ms": closed, "created_ms": opened + HOUR,
         "payload": payload,
-    }, {"1h": frame})
+    }, _grading_frames("4h", frame, HOUR))
 
     assert outcome["actual_direction"] == "BULLISH"
     assert outcome["direction_hit"] is True
@@ -4133,7 +4178,7 @@ def test_high_and_low_tolerance_rejects_overshoots_on_both_sides():
     outcome = grade_horizon_forecast({
         "horizon": "4h", "window_open_ms": opened,
         "window_close_ms": closed, "payload": payload,
-    }, {"1h": frame})
+    }, _grading_frames("4h", frame, HOUR))
 
     assert outcome["high_hit"] is False
     assert outcome["low_hit"] is False
@@ -4256,7 +4301,7 @@ def test_daily_weekly_closed_forecasts_grade_exact_destination_and_update_kappa(
         "horizon": "1d", "window_open_ms": daily_open,
         "window_close_ms": daily_close, "created_ms": daily_open,
         "payload": daily_payload,
-    }, {"4h": daily_frame})
+    }, _grading_frames("1d", daily_frame, 4 * HOUR))
     assert daily_outcome["exact_level_error_pct"] == 0.0
     assert daily_outcome["exact_target_touch_ms"] is not None
     assert daily_outcome["scenario_a_hit"]
@@ -4282,7 +4327,7 @@ def test_daily_weekly_closed_forecasts_grade_exact_destination_and_update_kappa(
         "horizon": "1w", "window_open_ms": weekly_open,
         "window_close_ms": weekly_close, "created_ms": weekly_open,
         "payload": weekly_payload,
-    }, {"1d": weekly_frame})
+    }, _grading_frames("1w", weekly_frame, DAY))
     assert weekly_outcome["exact_level_error_pct"] == pytest.approx(-1.6667, abs=0.0001)
     assert weekly_outcome["exact_target_touch_ms"] is not None
     assert weekly_outcome["scenario_a_hit"]
@@ -4317,7 +4362,7 @@ def test_closed_four_hour_forecast_is_graded_against_exact_destination():
     outcome = grade_horizon_forecast({
         "horizon": "4h", "window_open_ms": opened,
         "window_close_ms": closed, "created_ms": opened, "payload": payload,
-    }, {"1h": hourly})
+    }, _grading_frames("4h", hourly, HOUR))
     assert outcome["exact_target_price"] == 103.0
     assert outcome["exact_level_error_pct"] == 0.0
     assert outcome["exact_target_touch_ms"] is not None
@@ -4540,6 +4585,7 @@ def test_refresh_grades_expired_horizon_before_creating_new_anchors(monkeypatch)
         "open": [100.0] * 4, "high": [102.0] * 4,
         "low": [98.0] * 4, "close": [100.0] * 4,
     })
+    m.spot.frames["15m"] = _upsample_frame(m.spot.frames["1h"], HOUR, 900_000)
     store = Store(":memory:")
     payload = {
         "available": True, "horizon": "4h", "created_ms": open_ms,
@@ -4584,6 +4630,7 @@ def test_audit_team_rectifies_factor_sigma_and_drift_after_miss(monkeypatch):
         "low": [98.0, 98.0, 98.0, 98.0],
         "close": [101.0, 103.0, 107.0, 110.0],
     })
+    m.spot.frames["15m"] = _upsample_frame(m.spot.frames["1h"], HOUR, 900_000)
     payload = {
         "available": True, "horizon": "4h", "created_ms": opened,
         "window_open_ms": opened, "window_close_ms": closed, "origin": 100.0,
@@ -4655,6 +4702,7 @@ def test_closed_horizon_proposes_rectification_without_persisting_when_disabled(
         "low": [98.0, 98.0, 98.0, 98.0],
         "close": [101.0, 103.0, 107.0, 110.0],
     })
+    market.spot.frames["15m"] = _upsample_frame(market.spot.frames["1h"], HOUR, 900_000)
     payload = {
         "available": True, "horizon": "4h", "created_ms": opened,
         "window_open_ms": opened, "window_close_ms": closed, "origin": 100.0,
@@ -4829,7 +4877,10 @@ def test_repeated_closed_window_misses_keep_rails_and_locked_plans(monkeypatch):
             })
 
     market = _market()
-    market.spot.frames = {"1h": pd.DataFrame(rows)}
+    market.spot.frames = {
+        "1h": pd.DataFrame(rows),
+        "15m": _upsample_frame(pd.DataFrame(rows), HOUR, 900_000),
+    }
     result = qf_selfaudit.persist_and_grade(store, market, close_ms)
 
     assert len(result["graded"]) == windows
@@ -5063,6 +5114,7 @@ def test_horizon_bundle_uses_neutral_calibration_and_pkt_projected_closes():
     assert "HTF clamp weight" in audit_html and "0.420" in audit_html
     assert "Effective sigma μ" in audit_html and "1.150" in audit_html
     assert "Mistake diagnosis" in audit_html and "Audit Team rectification" in audit_html
+    assert "[HISTORICAL · applied: false] Reduced Momentum weight" in audit_html
     store.close()
 
 
@@ -5121,6 +5173,7 @@ def test_horizon_grade_persists_scorecard_metrics_and_sequence(monkeypatch):
     store = Store(":memory:")
     store.put_qf_horizon_plan("4h", open_ms, close_ms, open_ms, 0, payload)
     m = _market()
+    m.spot.frames["15m"] = _upsample_frame(frame, HOUR, 900_000)
     m.spot.frames["1h"] = frame
     monkeypatch.setattr(qf_selfaudit, "record_audit_lesson", lambda **_kwargs: None)
     monkeypatch.setattr(qf_horizons, "build_horizon_bundle", lambda *_args, **_kwargs: {})
@@ -5191,3 +5244,226 @@ def test_target_hit_badges_render_in_overview_and_decision():
     assert "SCENARIO B TARGET HIT" in ov_b
     assert "SCENARIO B ACTIVE" not in ov_b
     assert "Scenario B · TARGET HIT" in dec_b
+
+
+def test_skewed_mc_innovations_are_centered_and_unit_variance():
+    rng = np.random.default_rng(qf_horizons.SEED)
+    student = rng.standard_t(
+        qf_horizons.STUDENT_DF,
+        (qf_horizons.PATHS, 6 * qf_horizons.HORIZONS["1d"].substeps),
+    )
+    student /= math.sqrt(
+        qf_horizons.STUDENT_DF / (qf_horizons.STUDENT_DF - 2.0))
+    skew_tail = 0.25
+    uncentered = student - skew_tail * np.abs(student)
+    centered = qf_horizons._centered_skewed_innovations(student, skew_tail)
+
+    assert float(uncentered.mean()) == pytest.approx(-0.1813, abs=0.001)
+    assert np.allclose(centered.mean(axis=0), 0.0, atol=1e-14)
+    assert np.allclose(centered.std(axis=0), 1.0, atol=1e-12)
+    assert float(np.mean(centered ** 3)) < 0.0
+
+
+def test_mc_conflict_stays_neutral_without_synthetic_endpoint_pin(monkeypatch):
+    market = _market(skew=10.0)
+    factors = {
+        name: {
+            "score": 0.0, "contribution": 0.0, "weight": weight,
+            "weight_multiplier": 1.0, "note": "synthetic replay",
+        }
+        for name, weight in qf_horizons.FACTOR_WEIGHTS.items()
+    }
+    factors["Momentum"].update(score=1.0, contribution=0.20)
+
+    def zero_mean_negative_median(_student, skew_tail):
+        assert skew_tail == pytest.approx(0.25)
+        innovations = np.empty_like(_student)
+        innovations[:2250] = -1.0 / math.sqrt(3.0)
+        innovations[2250:] = math.sqrt(3.0)
+        return innovations
+
+    monkeypatch.setattr(qf_horizons, "_factor_scores", lambda *_args, **_kwargs: factors)
+    monkeypatch.setattr(
+        qf_horizons, "_centered_skewed_innovations", zero_mean_negative_median)
+    sim = qf_horizons.build_horizon("1d", market, 1_700_100_000_000)
+
+    assert sim["net_drift"] == 0.20
+    assert sim["mc_median_close"] < sim["origin"]
+    assert sim["directional_regime"] == "neutral"
+    assert sim["conviction_status"] == "mc_median_disagrees"
+    assert sim["primary_target_side"] == "NEUTRAL"
+    assert sim["projected_close"]["price"] == sim["mc_median_close"]
+    assert sim["exact_target_price"] == sim["mc_median_close"]
+    assert sim["projected_close"]["price"] != pytest.approx(
+        sim["origin"] + sim["origin"] * 0.001)
+    assert sim["scenario_a"]["direction"] == "RANGE"
+
+
+def test_projected_path_invalidation_is_explicit_for_closes_and_wicks():
+    sim = {
+        "projected_candles": [
+            {"low": 42_707.0, "close": 42_707.0},
+        ],
+        "invalidation": {"below": 42_782.0},
+    }
+
+    qf_horizons._set_path_invalidation_status(sim)
+
+    assert sim["path_crosses_invalidation"] is True
+    assert sim["path_closes_beyond_invalidation"] is True
+    assert "close beyond invalidation A" in sim["path_invalidation_warning"]
+
+
+def test_conviction_replay_only_grades_scenario_a_on_clear_agreement(monkeypatch):
+    from core.qf_selfaudit import grade_horizon_forecast
+
+    opened, closed = 0, DAY
+    tier_inputs = []
+    original_tier = qf_horizons._plain_volatility_tier
+
+    def capture_tier(annualized, *args, **kwargs):
+        tier_inputs.append(float(annualized))
+        return original_tier(annualized, *args, **kwargs)
+
+    monkeypatch.setattr(qf_horizons, "_plain_volatility_tier", capture_tier)
+
+    def replay_case(score, mc_close, actual_close, legacy=False):
+        closes = np.linspace(100.0, actual_close, 24)
+        opens = np.concatenate(([100.0], closes[:-1]))
+        frame = pd.DataFrame({
+            "timestamp": np.arange(24, dtype=np.int64) * HOUR,
+            "open": opens,
+            "high": np.maximum(opens, closes) + 0.25,
+            "low": np.minimum(opens, closes) - 0.25,
+            "close": closes,
+        })
+        regime, reason = qf_horizons._direction_with_mc_agreement(
+            score, 100.0, mc_close)
+        if legacy:
+            regime = qf_horizons._direction_from_drift(score)
+            reason = "legacy"
+        primary_side = (
+            "UP" if regime == "bullish" else
+            "DOWN" if regime == "bearish" else "NEUTRAL"
+        )
+        target = (
+            100.1 if legacy and regime == "bullish" else
+            101.0 if regime == "bullish" else mc_close
+        )
+        payload = {
+            "horizon": "1d", "created_ms": opened,
+            "window_open_ms": opened, "window_close_ms": closed,
+            "origin": 100.0, "net_drift": score,
+            "directional_regime": regime, "conviction_status": reason,
+            "primary_target_side": primary_side,
+            "projected_high": {"price": 110.0},
+            "projected_low": {"price": 90.0},
+            "projected_close": {"price": target},
+            "exact_target_price": target,
+            "range_68": [90.0, 110.0],
+            "invalidation": {"below": 80.0},
+            "volatility_tier": "Moderate",
+            "volatility_tier_thresholds": {
+                "moderate": 0.1, "high": 0.2, "very_high": 0.3,
+            },
+        }
+        return grade_horizon_forecast(
+            {
+                "horizon": "1d", "window_open_ms": opened,
+                "window_close_ms": closed, "created_ms": opened,
+                "payload": payload,
+            },
+            {"1h": frame},
+        )
+
+    weak_before = replay_case(0.054, 101.0, 101.0, legacy=True)
+    weak_after = replay_case(0.054, 101.0, 101.0)
+    clear_after = replay_case(0.20, 101.0, 101.0)
+    conflict_before = replay_case(0.20, 99.0, 99.0, legacy=True)
+    conflict_after = replay_case(0.20, 99.0, 99.0)
+
+    assert weak_before["direction_hit"] is True
+    assert weak_before["scenario_a_hit"] is True
+    assert weak_after["direction_hit"] is True
+    assert weak_after["scenario_a_hit"] is False
+    assert clear_after["direction_hit"] is True
+    assert clear_after["scenario_a_hit"] is True
+    assert conflict_before["direction_hit"] is False
+    assert conflict_before["scenario_a_hit"] is False
+    assert conflict_after["direction_hit"] is True
+    assert conflict_after["scenario_a_hit"] is False
+    assert len(tier_inputs) == 5
+
+
+def test_1d_volatility_grading_uses_hourly_base_candles(monkeypatch):
+    from core.qf_selfaudit import HORIZON_GRADE_TIMEFRAMES, grade_horizon_forecast
+
+    assert HORIZON_GRADE_TIMEFRAMES == {
+        "1h": "15m", "4h": "15m", "1d": "1h", "1w": "4h", "1M": "1d",
+    }
+    opened, closed = 0, DAY
+    closes = 100.0 * np.exp(np.linspace(0.0, 0.02, 24))
+    hourly = pd.DataFrame({
+        "timestamp": np.arange(24, dtype=np.int64) * HOUR,
+        "open": np.concatenate(([100.0], closes[:-1])),
+        "high": closes + 1.0,
+        "low": closes - 1.0,
+        "close": closes,
+    })
+    four_hour = pd.DataFrame({
+        "timestamp": np.arange(6, dtype=np.int64) * 4 * HOUR,
+        "open": [100.0] * 6, "high": [10_000.0] * 6,
+        "low": [1.0] * 6, "close": [100.0] * 6,
+    })
+    captured = {}
+    original_tier = qf_horizons._plain_volatility_tier
+
+    def capture_tier(annualized, *args, **kwargs):
+        captured["annualized"] = annualized
+        captured["horizon"] = kwargs.get("horizon")
+        captured["thresholds"] = kwargs.get("thresholds")
+        return original_tier(annualized, *args, **kwargs)
+
+    monkeypatch.setattr(qf_horizons, "_plain_volatility_tier", capture_tier)
+    payload = {
+        "horizon": "1d", "created_ms": opened,
+        "origin": 100.0, "directional_regime": "neutral",
+        "projected_high": {"price": 110.0}, "projected_low": {"price": 90.0},
+        "projected_close": {"price": float(closes[-1])},
+        "range_68": [90.0, 110.0], "invalidation": {"below": 80.0},
+        "volatility_tier": "Moderate",
+        "volatility_tier_thresholds": {
+            "moderate": 0.1, "high": 0.2, "very_high": 0.3,
+        },
+    }
+
+    outcome = grade_horizon_forecast({
+        "horizon": "1d", "window_open_ms": opened, "window_close_ms": closed,
+        "created_ms": opened, "payload": payload,
+    }, {"1h": hourly, "4h": four_hour})
+
+    expected_annualized = float(np.std(np.diff(np.log(closes)), ddof=1)) * math.sqrt(
+        365 * DAY / HOUR)
+    assert outcome is not None
+    assert outcome["high"] == round(float(hourly["high"].max()), 2)
+    assert captured["annualized"] == pytest.approx(expected_annualized)
+    assert captured["horizon"] == "1d"
+    assert captured["thresholds"] == payload["volatility_tier_thresholds"]
+
+
+def test_scenario_callout_separates_target_distance_from_velocity_band():
+    text = panels._qf_scenario_callout(
+        {
+            "origin": 100.0, "velocity_ratio": 1.36,
+            "sigma_per_bar": [0.01],
+        },
+        {
+            "direction": "BULLISH", "conviction_status": "directional_agreement",
+            "exact_target_price": 101.01, "sigma_band": "1.59σ",
+        },
+    )
+
+    assert text == (
+        "BULLISH · Target +1.01% (+1.00σ) · "
+        "Velocity 1.36x (band ±1.59σ)")
+    assert "BULLISH ±1.59σ" not in text

@@ -3027,8 +3027,15 @@ def qf_horizon_audit_html(audit: dict) -> str:
              if verdict == "MISSED" else "")
     body += (f"<p>{badge} <strong>Latest root cause:</strong> "
              f"{html.escape(str(audit.get('root_cause') or audit.get('mistake') or '—'))}</p>")
+    rectification_summary = audit.get("rectification_summary")
+    if rectification_summary:
+        from core.qf_policy import RECTIFICATION_APPLY_MODE
+
+        if RECTIFICATION_APPLY_MODE == "audit_only":
+            rectification_summary = (
+                f"[HISTORICAL · applied: false] {rectification_summary}")
     body += (f"<p><strong>Latest Audit Team rectification:</strong> "
-             f"{html.escape(str(audit.get('rectification_summary') or '—'))}</p>")
+             f"{html.escape(str(rectification_summary or '—'))}</p>")
     body += audit_history()
     return card_html("Horizon Self-Audit & Mistake Review", body,
                      "warn" if audit.get("mistake") else "neutral")
@@ -3095,6 +3102,47 @@ def _scenario_b_target(sim: dict) -> float | None:
             return wall
         return round(origin - 2.0 * sigma_dollars, 2)
     return None
+
+
+def _qf_scenario_callout(sim: dict, scenario_a: dict) -> str:
+    direction = str(scenario_a.get("direction") or "RANGE")
+    if scenario_a.get("conviction_status") in ("weak_score", "mc_median_disagrees"):
+        direction = "CHOPPY — NO CONVICTION"
+    origin = _finite_number(sim.get("origin"))
+    target = _finite_number(
+        scenario_a.get("exact_target_price", sim.get("exact_target_price")))
+    if origin is not None and target is not None and origin > 0.0 and target > 0.0:
+        target_pct = (target / origin - 1.0) * 100.0
+        sigmas = [
+            float(value) for value in (sim.get("sigma_per_bar") or [])
+            if _finite_number(value) is not None
+        ]
+        terminal_sigma = math.sqrt(sum(value * value for value in sigmas))
+        target_sigma = (
+            f"{math.log(target / origin) / terminal_sigma:+.2f}σ"
+            if terminal_sigma > 0.0 else "σ unavailable"
+        )
+        target_label = f"Target {target_pct:+.2f}% ({target_sigma})"
+    else:
+        target_label = "Target distance unavailable"
+    velocity = _finite_number(sim.get("velocity_ratio"))
+    velocity_label = (
+        f"Velocity {velocity:.2f}x" if velocity is not None
+        else "Velocity unavailable"
+    )
+    band = str(scenario_a.get("sigma_band") or sim.get("active_sigma_band") or "")
+    if band:
+        band = band.replace("σ", "").strip()
+        velocity_label += f" (band ±{band}σ)"
+    return f"{direction} · {target_label} · {velocity_label}"
+
+
+def _finite_number(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
@@ -3315,6 +3363,10 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
     if scenario_a:
         a_first = scenario_a.get("first_target") or {}
         a_second = scenario_a.get("second_target") or {}
+        scenario_callout = html.escape(_qf_scenario_callout(sim, scenario_a))
+        path_warning = str(scenario_a.get("path_invalidation_warning") or "")
+        path_warning_text = (
+            f" · WARNING: {html.escape(path_warning)}" if path_warning else "")
         a_first_time = a_first.get("time_pkt") or (
             at_label(a_first.get("t_ms"), include_date) if a_first.get("t_ms") else "—")
         a_second_time = a_second.get("time_pkt") or (
@@ -3328,23 +3380,23 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
             body += (
                 f"<div class='{a_cls}'><strong>{a_lbl}</strong>"
                 f"<p>Origin {money(sim.get('origin'))} · "
-                f"{html.escape(str(scenario_a.get('direction') or 'RANGE'))} "
-                f"{html.escape(str(scenario_a.get('sigma_band') or '1σ'))} · "
+                f"{scenario_callout} · "
                 f"Exact destination {money(scenario_a.get('exact_target_price', sim.get('exact_target_price')))} "
                 f"at {html.escape(str(scenario_a.get('exact_target_time_pkt') or sim.get('exact_target_time_pkt') or '—'))} · "
                 f"Expected close {money(scenario_a.get('expected_close'))}</p>"
-                f"<p>Invalidation: {html.escape(levels_text(scenario_a.get('invalidation') or scenario_a.get('invalidation_a') or {}))}</p>"
+                f"<p>Invalidation: {html.escape(levels_text(scenario_a.get('invalidation') or scenario_a.get('invalidation_a') or {}))}"
+                f"{path_warning_text}</p>"
                 "</div>")
         else:
             body += (
                 f"<div class='{a_cls}'><strong>{a_lbl}</strong>"
                 f"<p>Origin {money(sim.get('origin'))} · "
-                f"{html.escape(str(scenario_a.get('direction') or 'RANGE'))} "
-                f"{html.escape(str(scenario_a.get('sigma_band') or '1σ'))} · "
+                f"{scenario_callout} · "
                 f"Target 1 {money(a_first.get('price'))} at {html.escape(str(a_first_time))} · "
                 f"Target 2 {money(a_second.get('price'))} at {html.escape(str(a_second_time))} · "
                 f"Expected close {money(scenario_a.get('expected_close'))}</p>"
-                f"<p>Invalidation A: {html.escape(levels_text(scenario_a.get('invalidation_a') or {}))}</p>"
+                f"<p>Invalidation A: {html.escape(levels_text(scenario_a.get('invalidation_a') or {}))}"
+                f"{path_warning_text}</p>"
                 "</div>")
     if scenario_b or scenario_b_active:
         trigger = (scenario_b.get("trigger") or {}).get("levels") or {}

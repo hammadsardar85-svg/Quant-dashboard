@@ -213,3 +213,45 @@
   `ca7caf99c73215113ba7b8b775a2d247b71cdd1df334dbe00d169ebf681f0c4e`;
   combined SHA `36154487eebf4d53e61a971e490e0f8b56f97d56a43162e7758449d557639a94`.
 - Fix commit: `e2a217340fd22852272c7808bd62ed540829f665`.
+
+## 2026-12-18 Forecast Coherence and Grading Fixes
+
+- Centered each skewed Student-t innovation column and normalized it to unit
+  variance. The old `student - skew_tail * abs(student)` transform shifted
+  the deterministic sample mean to `-0.181307` at `skew_tail=0.25`; the new
+  transform keeps a centered mean while retaining negative tail skew.
+- Removed the synthetic `origin ± 0.1%` final-candle pin. Deterministic 1d
+  replay (`skew=10`, raw score `+0.20`, origin `$111,984.99`): the old
+  uncentered MC median was `$109,737.29`, but the bullish final target was
+  fabricated at `$112,096.97`; after centering, MC median, projected close,
+  and exact target all agree at `$112,746.20` (bullish, directional agreement).
+- Scenario A now requires `abs(raw_net_score) >= 0.10` and agreement with the
+  MC median move; weak or conflicting scores are neutral. Synthetic replay:
+  a `+0.054` score previously produced a directional/Scenario A hit; now it
+  stays neutral and does not claim Scenario A success. A clear `+0.20` score
+  with bullish MC agreement remains directional and scores Scenario A.
+- Forecast payloads flag projected wicks and closes crossing their own
+  invalidation, with the panel warning that closed-market-candle confirmation
+  remains authoritative. `core/qf_invalidation.py` was not changed.
+- Historical rectification summaries display `[HISTORICAL · applied: false]`
+  in audit-only mode. Scenario text separates target percent/terminal sigma
+  from velocity ratio/band sigma. Taker Delta metadata now matches its
+  eight-bar calculation.
+- Closed-window grading now samples `1h` candles for 1d forecasts, matching
+  the frequency used to construct the 1d adaptive volatility thresholds.
+- Guardrails unchanged: audit-only calibration, GARCH(1,1), Deribit IV blend
+  (`iv_weight=0.35`), deterministic 3,000-path Monte Carlo, horizon
+  independence, UI table layout, and clock.
+- Validation: requested suite passed, **253 passed**; `git diff --check`
+  clean; `verify_framework_lock()` passed.
+- Updated lock: `core/qf_horizons.py`
+  `06292a4e0904fa1cc554c1517e93dd89b15f0949f50ad788d9374314bbf53e58`;
+  `core/quant_forecast.py`
+  `07ad08a2f85a50fcaeceaada0db0c25da7ac1c690e918c1892519bf33a06f222`;
+  combined SHA `bcefaa52665654817e41a5d1c263c827ffe2e156dd9b1d5cefe00525f73ea05b`.
+- Turso reminder: credentials/unlock are absent, so do not mock or force
+  writes. When authorized credentials are available, rerun **only `1w` and
+  `1M`**; leave `1h`, `4h`, and `1d` untouched. Historical calibration rows
+  must not be mutated.
+- This checkpoint is included in the single fix commit; its final SHA is
+  reported in the task response rather than self-recorded here.

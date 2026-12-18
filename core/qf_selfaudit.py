@@ -446,12 +446,17 @@ def self_audit(row: dict, persist: bool = True, memory_path: Path | None = None,
     return audit
 
 
+HORIZON_GRADE_TIMEFRAMES = {
+    "1h": "15m", "4h": "15m", "1d": "1h", "1w": "4h", "1M": "1d",
+}
+
+
 def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
     """Grade one closed 1h/4h/1d/1w/1M forecast against confirmed candles."""
     payload = row.get("payload") or {}
     audit_baseline = payload.get("initial_audit_baseline") or {}
     horizon = str(row.get("horizon") or payload.get("horizon") or "")
-    tf = {"1h": "15m", "4h": "1h", "1d": "4h", "1w": "1d", "1M": "1d"}[horizon]
+    tf = HORIZON_GRADE_TIMEFRAMES[horizon]
     df = frames.get(tf)
     if df is None or df.empty:
         return None

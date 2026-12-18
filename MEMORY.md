@@ -192,3 +192,4 @@
 - Framework lock verified before revert: combined SHA
   `3bc0072a658be1915dbe3a5ae376ae06640da2e84030d237888bcdfb835eb0c9`;
   restoring only UI/test files does not modify locked forecast files.
+- Revert commit: `91b337c Revert 75e8755 UI changes to restore aligned timeframe display`.

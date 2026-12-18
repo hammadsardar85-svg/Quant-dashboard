@@ -97,15 +97,11 @@ def test_durations_are_unaffected_because_they_are_the_same_in_any_zone():
 
 
 # ---------- the clock ----------
-def test_the_clock_shows_both_zones():
-    """Asserted on exact code fragments, not on loose substrings: "PKT is UTC+5" also appears in a
-    comment in this file, so matching the bare phrase passed with the label deleted."""
+def test_the_clock_shows_pkt_only():
     html = panels.clock_html(dark=False)
     assert "getElementById('ti-pkt').textContent =" in html, "the PKT line is written"
-    assert "getElementById('ti-utc').textContent =" in html, "and so is the UTC line"
-    assert "+' UTC';" in html, "the UTC line is the big one, first"
-    assert "')  PKT is UTC+5';" in html, "PKT follows in brackets, with the relationship stated"
-    assert html.index('id="ti-utc"') < html.index('id="ti-pkt"'), "UTC above PKT"
+    assert "ti-utc" not in html
+    assert " UTC" not in html
 
 
 def test_the_clock_ticks_rather_than_being_rendered_once():

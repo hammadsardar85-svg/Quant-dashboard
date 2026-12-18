@@ -1940,29 +1940,24 @@ def predictions_html(preds, now_ms: int, asset: str | None = None, limit: int = 
 CLOCK_HTML = """<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:wght@600&display=swap" rel="stylesheet">
 <div id="ti-clock" style="font:12px Barlow,system-ui,sans-serif;color:__TEXT__;line-height:1.35">
 <div style="font-size:11px;letter-spacing:.08em;text-transform:uppercase;font-weight:600;opacity:.7">Clock</div>
-<span id="ti-utc" style="font:600 24px 'Barlow Condensed',Barlow,system-ui,sans-serif"></span><br>
-<span id="ti-pkt" style="opacity:.7"></span></div>
+<span id="ti-pkt" style="font:600 24px 'Barlow Condensed',Barlow,system-ui,sans-serif"></span></div>
 <script>
 function pad(n){return String(n).padStart(2,'0')}
 function tick(){
   var now = new Date();
-  // PKT is UTC+5 with no daylight saving, so a fixed offset is exact for every date
   var pkt = new Date(now.getTime() + 5*3600*1000);
   var days = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   var mons = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-  document.getElementById('ti-utc').textContent =
-    pad(now.getUTCHours())+':'+pad(now.getUTCMinutes())+':'+pad(now.getUTCSeconds())+' UTC';
   document.getElementById('ti-pkt').textContent =
-    '('+pad(pkt.getUTCHours())+':'+pad(pkt.getUTCMinutes())+':'+pad(pkt.getUTCSeconds())+' PKT - '
-    + days[pkt.getUTCDay()]+' '+pad(pkt.getUTCDate())+' '+mons[pkt.getUTCMonth()]+')  PKT is UTC+5';
+    pad(pkt.getUTCHours())+':'+pad(pkt.getUTCMinutes())+':'+pad(pkt.getUTCSeconds())+' PKT · '
+    + days[pkt.getUTCDay()]+' '+pad(pkt.getUTCDate())+' '+mons[pkt.getUTCMonth()];
 }
 tick(); setInterval(tick, 1000);
 </script>"""
 
 
 def clock_html(dark: bool) -> str:
-    """Both zones, ticking: UTC first and large, because every candle boundary in this system is a UTC
-    boundary; PKT after it in brackets, the zone the trader lives in."""
+    """PKT-only ticking clock for the live desk UI."""
     return CLOCK_HTML.replace("__TEXT__", palette(dark)["text"])
 
 
@@ -2759,7 +2754,7 @@ def sine_experimental_html(warning, ny_now: bool, record, history_note: str = ""
         status = "<p>No signal right now. It is watching the 15-minute candles during New York hours.</p>"
         tone = "neutral"
     else:
-        status = ("<p>Off: it only reads New York hours, 18:00–22:00 PKT (13:00–17:00 UTC), the one window where "
+        status = ("<p>Off: it only reads New York hours, 18:00–22:00 PKT, the one window where "
                   "it showed anything.</p>")
         tone = "neutral"
 
@@ -3475,6 +3470,16 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
         if sim.get("horizon") == "4h":
             candle = projected_candles[index] if index < len(projected_candles) else {}
             end_ms = int(candle.get("end_ms") or candle.get("timestamp_ms") or 0)
+            if not end_ms and isinstance(step_label, str):
+                close_text = step_label.rsplit(" · ", 1)[-1].replace(" PKT", "")
+                try:
+                    close_hour, close_minute = (int(part) for part in close_text.split(":", 1))
+                    start_hour = (close_hour - 1) % 24
+                    step_label = (
+                        f"H{index + 1} · {start_hour:02d}:{close_minute:02d}"
+                        f"–{close_hour:02d}:{close_minute:02d} PKT")
+                except (TypeError, ValueError):
+                    end_ms = 0
             if end_ms:
                 pkt_end = datetime.fromtimestamp(end_ms / 1000, timezone.utc) + timedelta(hours=5)
                 pkt_start = pkt_end - timedelta(hours=1)
@@ -3487,17 +3492,30 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
         if high_ms is not None and low_ms is not None:
             wick_order = " · L→H" if int(low_ms) <= int(high_ms) else " · H→L"
         candle_type = str(step.get("candle_type") or step.get("direction") or "")
+        lower_type = candle_type.lower()
+        if "bearish" in lower_type:
+            candle_type = "Bearish Expansion" if "expansion" in lower_type or "marubozu" in lower_type else "Bearish Rejection"
+        elif "bullish" in lower_type:
+            candle_type = "Bullish Expansion" if "expansion" in lower_type or "marubozu" in lower_type else "Bullish Rejection"
+        elif "choppy" in lower_type or "inside" in lower_type:
+            candle_type = "Choppy Range"
         values = [step_label, high_label, low_label,
                   money(step.get("close")), candle_type + wick_order,
                   step.get("volatility") or "Moderate"]
-        rows.append("<tr>" + "".join(f"<td>{html.escape(str(value))}</td>" for value in values) + "</tr>")
+        cells = "".join(
+            f"<td class='{ 'qf-type' if column == 4 else 'qf-numeric' }'>{html.escape(str(value))}</td>"
+            if column in (0, 4) else f"<td>{html.escape(str(value))}</td>"
+            for column, value in enumerate(values)
+        )
+        rows.append("<tr>" + cells + "</tr>")
     if rows:
         headings = ["STEP · PKT", "HIGH", "LOW", "CLOSE", "TYPE", "VOL"]
         body += ("<table class='qf-step-table' style='table-layout:fixed;width:100%;overflow-wrap:break-word'><colgroup>"
-                 "<col style='width:25%'><col style='width:17%'><col style='width:17%'>"
-                 "<col style='width:16%'><col style='width:14%'><col style='width:11%'>"
+                 "<col style='width:22%'><col style='width:16%'><col style='width:16%'>"
+                 "<col style='width:14%'><col style='width:22%'><col style='width:10%'>"
                  "</colgroup><thead><tr>"
-                 "<style>.qf-step-table th{white-space:nowrap}</style>"
+                 "<style>.qf-step-table th,.qf-step-table td.qf-numeric{white-space:nowrap}"
+                 ".qf-step-table td.qf-type{white-space:nowrap;word-break:normal}</style>"
                  + "".join(f"<th>{html.escape(item)}</th>" for item in headings) +
                  "</tr></thead><tbody>" + "".join(rows) + "</tbody></table>")
     body += "</div>"
@@ -3593,7 +3611,6 @@ def qf_horizon_decision_html(sim: dict, now_ms: int | None = None) -> str:
     safe_price = card.get("safe_price")
     if safe_price is None:
         safe_price = danger_price
-    bridge = card.get("higher_tf_bridge") or active.get("higher_tf_bridge") or {}
     open_ms = int(card.get("window_open_ms") or sim.get("window_open_ms") or 0)
     close_ms = int(card.get("window_close_ms") or sim.get("window_close_ms") or 0)
     target_time_ms = (
@@ -3627,12 +3644,6 @@ def qf_horizon_decision_html(sim: dict, now_ms: int | None = None) -> str:
     target_value = (
         f"{money(target_price)} <span class='muted'>{html.escape(target_time)}</span>"
     )
-    classification = str(
-        bridge.get("classification") or sim.get("higher_tf_alignment")
-        or "Higher-timeframe bridge unavailable")
-    destination = (
-        f"{money(target_price)} by {html.escape(target_time)}"
-        if target_price is not None else "unavailable")
     body = (
         f"<div class='ti-tags'>{chip(title.upper(), 'accent')}"
         f"{chip(bias, bias_tone)}{chip(scenario, sc_tone)}"
@@ -3646,9 +3657,6 @@ def qf_horizon_decision_html(sim: dict, now_ms: int | None = None) -> str:
              f"{html.escape(str(danger_side or '—'))} {money(danger_price)}"
              if danger_price is not None else "—", "down")
         + "</div>"
-        + f"<p class='ti-wire-line'><strong>HTF bridge:</strong> "
-        f"{html.escape(classification)} · <strong>Final destination:</strong> "
-        f"{destination}</p>"
     )
     return card_html(title, body, bias_tone)
 

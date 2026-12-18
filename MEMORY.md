@@ -146,3 +146,27 @@
 - Accuracy targets remain 58–65% directional, 65–72% 68%-band,
   93–97% 95%-band, 0 wick-only invalidations, and `write_lag_ms < 10000`.
 - Post-audit code commit: `df69629 Fix 4h step ranges and HIT audit mistakes`.
+
+## 2026-12-18 PKT/Step-Table UI Audit
+
+- Synced post-`5d231f8` commits: `df69629` fixed 4h step ranges and HIT mistake
+  fallback; `dffcb79` recorded that checkpoint. This UI-only follow-up remains
+  append-only and changes no forecast math.
+- Updated 4h step bars to show the actual 1-hour PKT interval ending at the
+  bar close. `H1 · 06:00 PKT` with a high at 05:10 and low at 06:00 renders
+  `H1 · 05:00–06:00 PKT`; fallback close labels never add a 4-hour span.
+- Quant Forecast UI timestamps/windows/steps/clocks are PKT-only
+  (`Asia/Karachi`, UTC+5). Visible UTC labels were removed from the clock and
+  the Quant Forecast user-facing text; internal UTC math/storage is unchanged.
+- `TYPE` labels are concise and non-breaking (`Bearish Rejection`,
+  `Bearish Expansion`, `Bullish Rejection`, `Bullish Expansion`, or
+  `Choppy Range`) with `L→H` / `H→L` wick order retained.
+- Legacy stored rows can no longer render the `HTF bridge:`/Final destination
+  bridge caption on any horizon card.
+- `1w`/`1M` Turso rerun remains pending because Turso credentials and
+  `QF_UNLOCK_PASSPHRASE` are absent; do not mock or force the write.
+- Framework lock remains verified with `core/qf_horizons.py`
+  `94bdf009d5acf8b086667ed1cb56dbdbecef3a4ab5aeb4137ba88de4f27459cc`,
+  `core/quant_forecast.py`
+  `07ad08a2f85a50fcaeceaada0db0c25da7ac1c690e918c1892519bf33a06f222`,
+  combined SHA `3bc0072a658be1915dbe3a5ae376ae06640da2e84030d237888bcdfb835eb0c9`.

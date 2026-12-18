@@ -3471,16 +3471,35 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
             step_label = step.get("step")
             high_time = step.get("high_time_pkt") or "—"
             low_time = step.get("low_time_pkt") or "—"
+        if sim.get("horizon") == "4h" and isinstance(step_label, str):
+            parts = step_label.rsplit(" · ", 1)
+            if len(parts) == 2:
+                start_text = parts[1].replace(" PKT", "")
+                try:
+                    start_hour = int(start_text.split(":", 1)[0])
+                    end_hour = (start_hour + 4) % 24
+                    step_label = f"{parts[0]} · {start_hour:02d}:{start_text.split(':', 1)[1]}–{end_hour:02d}:{start_text.split(':', 1)[1]} PKT"
+                except (TypeError, ValueError):
+                    pass
         high_label = f"{money(step.get('high'))} · {high_time}"
         low_label = f"{money(step.get('low'))} · {low_time}"
+        wick_order = ""
+        high_ms = step.get("high_time_ms")
+        low_ms = step.get("low_time_ms")
+        if high_ms is not None and low_ms is not None:
+            wick_order = " · L→H" if int(low_ms) <= int(high_ms) else " · H→L"
+        candle_type = str(step.get("candle_type") or step.get("direction") or "")
         values = [step_label, high_label, low_label,
-                  money(step.get("close")), step.get("candle_type") or step.get("direction"),
+                  money(step.get("close")), candle_type + wick_order,
                   step.get("volatility") or "Moderate"]
         rows.append("<tr>" + "".join(f"<td>{html.escape(str(value))}</td>" for value in values) + "</tr>")
     if rows:
-        headings = ["Step · PKT", "Projected high", "Projected low", "Projected close",
-                    "Candle type", "Volatility"]
-        body += ("<table style='table-layout:fixed;width:100%;overflow-wrap:break-word'><thead><tr>"
+        headings = ["STEP · PKT", "HIGH", "LOW", "CLOSE", "TYPE", "VOL"]
+        body += ("<table class='qf-step-table' style='table-layout:fixed;width:100%;overflow-wrap:break-word'><colgroup>"
+                 "<col style='width:25%'><col style='width:17%'><col style='width:17%'>"
+                 "<col style='width:16%'><col style='width:14%'><col style='width:11%'>"
+                 "</colgroup><thead><tr>"
+                 "<style>.qf-step-table th{white-space:nowrap}</style>"
                  + "".join(f"<th>{html.escape(item)}</th>" for item in headings) +
                  "</tr></thead><tbody>" + "".join(rows) + "</tbody></table>")
     body += "</div>"

@@ -3616,12 +3616,8 @@ def recalibrate_on_double_failure(store, m, row: dict, outcome: dict,
         (calibration_state or {}).get("velocity_elasticity")
         or prior_calibration.get("velocity_elasticity") or 1.0
     )
-    store.put_qf_calibration_state(
-        horizon, factor_multipliers, sigma_multiplier, 0.0, int(now_ms),
-        f"Double-failure recalibration {recalibration_count + 1}: "
-        f"{failure_classification}; signed drift reset.",
-        velocity_elasticity=velocity_elasticity,
-    )
+    # Audit-only policy: this recovery may re-anchor the forecast row, but it
+    # must never mutate persisted qf_calibration_state automatically.
 
     spec = HORIZONS[horizon]
     frame = _frame(m, horizon)

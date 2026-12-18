@@ -57,3 +57,20 @@
 - `core/qf_horizons.py`: `25eb0abe5418dcb25235dadffc996a1279d7c27ab9940158701fadc54b17639c`
 - `core/quant_forecast.py`: `07ad08a2f85a50fcaeceaada0db0c25da7ac1c690e918c1892519bf33a06f222`
 - Combined: `ba53e97c1a985847424d1253d9475cf95f25a850bcbd0402c60bbaf052aef1d2`
+
+## 2026-12-18 Checkpoint
+
+- Commit `5c2913deb0b03c348ad7924f4ed5ec90728e41ea`: 272/272 tests passing,
+  HTF clamps removed, self-repair OFF, close-based invalidation enabled,
+  and framework lock hashes pinned at `25eb0abe...` /
+  `07ad08a2...` with combined SHA `ba53e97c...`.
+- Legacy pre-`5c2913d` data: 1-week row Dec 14 `id=71`; 1-month row Dec 1
+  `id=21` produced the `$59,580.01` target anomaly from origin
+  `$59,580.00` and is not current live behavior.
+- Screenshot audit: timestamps were not reversed; the close-time label in
+  `STEP · PKT` made wick timestamps look visually reversed. H3 and H4 also
+  showed the identical `$43,449` projected low.
+- Tomorrow: collect clean post-`5c2913d` audit rows across all five horizons.
+  Targets: 58–65% directional accuracy, 65–72% 68%-band coverage,
+  93–97% 95%-band coverage, 0 wick-only invalidations, and
+  `write_lag_ms < 10000`.

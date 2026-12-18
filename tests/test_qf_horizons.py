@@ -432,9 +432,9 @@ def test_primary_targets_keep_directional_price_and_time_paired():
     qf_horizons._sync_primary_target(sim)
 
     assert sim["primary_target_side"] == "DOWN"
-    assert sim["primary_target_price"] == 88.0
-    assert sim["primary_target"]["price"] == 88.0
-    assert sim["primary_target"]["t_ms"] == 100
+    assert sim["primary_target_price"] == 99.0
+    assert sim["primary_target"]["price"] == 99.0
+    assert sim["primary_target"]["t_ms"] == 300
     assert sim["primary_target"]["time_pkt"] == "05:00 PKT"
 
 
@@ -464,14 +464,12 @@ def test_bearish_horizon_targets_use_projected_low_and_weekly_monthly_zones(hori
     qf_horizons._sync_secondary_target(sim)
     qf_horizons._sync_reversal_zones(sim)
 
-    assert sim["primary_target_price"] == 85.0
-    assert sim["primary_target"]["name"] == "projected_low"
-    assert sim["primary_target"]["t_ms"] == 100
-    if horizon in ("1w", "1M"):
-        assert sim["secondary_target"]["name"] == "projected_high"
-        assert sim["secondary_target"]["price"] == 115.0
-        assert sim["trade_zones"]["short_zone"]["directive"].startswith("Look for Short")
-        assert sim["trade_zones"]["long_zone"]["directive"].startswith("Look for Long")
+    assert sim["primary_target_price"] == 95.0
+    assert sim["primary_target"]["name"] == "projected_close"
+    assert sim["primary_target"]["t_ms"] == 300
+    assert sim["secondary_target"] == {}
+    assert sim["trade_zones"]["short_zone"]["directive"].startswith("Look for Short")
+    assert sim["trade_zones"]["long_zone"]["directive"].startswith("Look for Long")
 
 
 def test_monthly_master_sign_and_factor_attribution_are_synchronized():
@@ -499,7 +497,7 @@ def test_monthly_master_sign_and_factor_attribution_are_synchronized():
     assert sim["factor_attribution"]["regime"] == "bearish"
     assert sim["factor_attribution"]["net_score"] == sim["net_drift"]
     assert sim["primary_target_side"] == "DOWN"
-    assert sim["primary_target_price"] == 95.0
+    assert sim["primary_target_price"] == 98.0
 
 
 def test_short_hourly_history_backfilled_from_15m_builds_daily_intraday_and_hourly_plans():
@@ -674,8 +672,85 @@ def test_daily_and_weekly_commit_one_exact_destination_without_target_split():
         assert all("Target 1" not in line and "Target 2" not in line
                    for line in sim["three_line_directive"])
         rendered = panels.qf_horizon_overview_html(sim)
-        assert "Exact destination" in rendered
+        assert "Locked destination" in rendered
         assert "Target 1" not in rendered and "Target 2" not in rendered
+
+
+def test_all_horizons_obey_the_locked_a_b_destination_contract():
+    bundle = qf_horizons.build_horizon_bundle(_market(), 1_700_100_000_000)
+
+    for horizon in ("1h", "4h", "1d", "1w", "1M"):
+        sim = bundle[horizon]
+        close = sim["projected_close"]["price"]
+        scenario_a = sim["scenario_a"]
+        scenario_b = sim["scenario_b_plan"]
+        assert sim["primary_target_price"] == close
+        assert sim["exact_target_price"] == close
+        assert scenario_a["primary_target_price"] == close
+        assert scenario_a["projected_close"]["price"] == close
+        assert scenario_b["primary_target_price"] == scenario_b["target"]["price"]
+        assert scenario_b["expected_close"] == scenario_b["target"]["price"]
+        assert sim["contract_violations"] == []
+
+
+def test_ab_contract_rejects_self_invalidating_paths_and_illegal_transitions():
+    payload = qf_horizons.build_horizon("4h", _market(), 1_700_100_000_000)
+    invalid = qf_horizons.json_safe_copy(payload)
+    invalid["scenario_a"]["projected_candles"][0]["close"] = (
+        invalid["invalidation_a"]["below"] - 1
+        if invalid["invalidation_a"].get("below") is not None
+        else invalid["invalidation_a"]["above"] + 1
+    )
+    violations = qf_horizons.validate_ab_contract(invalid)
+    assert any("Scenario A step 1" in violation for violation in violations)
+
+    invalid_zone = qf_horizons.json_safe_copy(payload)
+    invalid_zone["directional_regime"] = "bullish"
+    invalid_zone["scenario_a"]["direction"] = "BULLISH"
+    invalid_zone["invalidation_a"] = {"below": 80.0}
+    invalid_zone["scenario_a"]["invalidation_a"] = {"below": 80.0}
+    invalid_zone["trade_zones"]["long_zone"]["low"] = 79.0
+    assert any("Long Zone" in violation
+               for violation in qf_horizons.validate_ab_contract(invalid_zone))
+
+    assert any("illegal state transition" in violation
+               for violation in qf_horizons.validate_ab_contract(
+                   payload, previous_state="SCENARIO A TARGET HIT",
+                   next_state="SCENARIO B ACTIVE"))
+    assert any("confirmed close-based" in violation
+               for violation in qf_horizons.validate_ab_contract(
+                   payload, previous_state="SCENARIO A ACTIVE",
+                   next_state="SCENARIO B ACTIVE"))
+    close_breach = {
+        **payload,
+        "invalidation_a_breached": True,
+        "invalidation_a_close_ms": payload["window_open_ms"] + HOUR,
+        "invalidation_a_breach_basis": "closed candle close below",
+    }
+    assert not qf_horizons.validate_ab_contract(
+        close_breach, previous_state="SCENARIO A ACTIVE",
+        next_state="SCENARIO B ACTIVE")
+
+    versioned = {**payload, "version": 1}
+    assert any("version > 0" in violation
+               for violation in qf_horizons.validate_ab_contract(versioned))
+    versioned["manual_admin_recovery"] = True
+    assert not qf_horizons.validate_ab_contract(
+        versioned, allow_admin_recovery=True)
+
+
+def test_stopped_state_hides_all_active_scenario_destinations():
+    sim = qf_horizons.build_horizon("4h", _market(), 1_700_100_000_000)
+    qf_horizons.apply_active_scenario(sim, "DOUBLE FAILURE")
+
+    view = sim["active_scenario_view"]
+    rendered = panels.qf_horizon_overview_html(sim)
+    assert view["direction"] == "FLAT"
+    assert view["target"] == {}
+    assert sim["decision_card"]["active_scenario"] == "Stopped"
+    assert "No Scenario A or B destination remains active." in rendered
+    assert "Locked destination" not in rendered
+    assert "Active locked destination" not in rendered
 
 
 def test_reversal_zones_follow_final_projected_extremes():
@@ -805,7 +880,7 @@ def test_locked_parent_direction_does_not_override_child_factor_drift(monkeypatc
     assert sim["directional_regime"] == "bullish"
     assert sim["scenario_a"]["direction"] == "BULLISH"
     assert sim["primary_target_side"] == "UP"
-    assert sim["primary_target_price"] == sim["projected_high"]["price"]
+    assert sim["primary_target_price"] == sim["projected_close"]["price"]
     assert sim["primary_target"]["t_ms"] == sim["exact_target_time_ms"]
     assert attribution["net_score"] == sim["net_drift"]
     assert attribution["raw_net_score"] == attribution["locked_net_score"]
@@ -841,7 +916,8 @@ def test_daily_timeline_uses_pkt_only():
     rendered = panels.qf_timeline_html(plan, plan["created_ms"] + HOUR,
                                        horizon_sim=horizon_sim)
     assert all(label in rendered for label in (
-        "Primary Call:", "Velocity &amp; Sigma Escalation:", "Hard Invalidation"))
+        "Primary Call:", "Velocity is integrated in this destination:",
+        "Hard Invalidation &amp; Refresh Anchor:"))
     assert "Correlated:" in rendered
     assert "UTC" not in rendered
 
@@ -1174,7 +1250,7 @@ def test_exact_projected_candle_resolution_and_ohlc():
         min_wick = 0.35 * candle["step_sigma"] * abs(candle["close"])
         assert candle["high"] - max(candle["open"], candle["close"]) >= min_wick - 0.02
         assert min(candle["open"], candle["close"]) - candle["low"] >= min_wick - 0.02
-    assert " · " in month["path_sequence"]["first_target"]["time_pkt"]
+    assert " · " in month["path_sequence"]["swing_high"]["time_pkt"]
 
 
 def test_four_hour_live_steps_stay_on_hourly_pkt_grid_at_fractional_now():
@@ -1260,7 +1336,7 @@ def test_four_hour_ignores_top_down_context_and_uses_its_own_exact_destination(
     assert all("Target 1" not in line and "Target 2" not in line
                for line in four_hour["three_line_directive"])
     overview = panels.qf_horizon_overview_html(four_hour)
-    assert "Exact destination" in overview
+    assert "Locked destination" in overview
     assert "Target 1" not in overview and "Target 2" not in overview
     assert four_hour["daily_velocity_block"] == {}
     assert four_hour["higher_tf_alignment"] == \
@@ -1371,6 +1447,12 @@ def test_double_failure_recalibration_cap_and_final_quarter_stand_aside():
     assert before_final_quarter["state"] == "RECALIBRATION CAP REACHED"
     assert before_final_quarter["max_recalibrations"] == 1
     assert inside_final_quarter["state"] == "STAND ASIDE"
+    automatic = qf_horizons.recalibrate_on_double_failure(
+        store, m, {"horizon": "1h", "window_open_ms": opened,
+                   "window_close_ms": closed, "payload": {}},
+        {}, opened + HOUR // 2)
+    assert automatic["state"] == "STAND ASIDE"
+    assert "explicit admin recovery" in automatic["reason"]
     store.close()
 
 
@@ -1626,18 +1708,15 @@ def test_horizon_sequence_chart_overlays_and_correlation():
             "1M": {"available": True, "directional_regime": "neutral"},
         })
     sequence = sim["path_sequence"]
-    assert sequence["first_target"]["t_ms"] <= sequence["second_target"]["t_ms"]
-    for target in (sequence["first_target"], sequence["second_target"]):
-        assert target["time_pkt"].endswith(" PKT") and "UTC" not in target["time_pkt"]
-    expected_first = ("projected_high"
-                      if sim["projected_high"]["t_ms"] <= sim["projected_low"]["t_ms"]
-                      else "projected_low")
-    assert sequence["first_target"]["name"] == expected_first
-    assert "First " in sequence["sequence_text"]
-    assert "UTC" not in sequence["sequence_text"]
+    assert sequence["swing_high"]["name"] == "projected_high"
+    assert sequence["swing_low"]["name"] == "projected_low"
+    for key in ("swing_high", "swing_low"):
+        assert sequence[key]["time_pkt"].endswith(" PKT")
+        assert "UTC" not in sequence[key]["time_pkt"]
+    assert sequence["locked_destination"] == sim["projected_close"]["price"]
     assert len(sim["three_line_directive"]) == 3
     assert all("UTC" not in line for line in sim["three_line_directive"])
-    assert "triggers continuation into ±" in sim["three_line_directive"][1]
+    assert "no secondary continuation target" in sim["three_line_directive"][1]
     assert sim["trade_zones"]["short_zone"]["directive"].startswith("Look for Short")
     assert sim["trade_zones"]["long_zone"]["directive"].startswith("Look for Long")
     assert sim["higher_tf_drift_scale"] in (0.85, 1.0, 1.15)
@@ -1717,10 +1796,9 @@ def test_velocity_selects_primary_sigma_and_decisive_directive(monkeypatch):
         assert "Primary Call: BULLISH" in primary
         assert f"±{band}" in primary and " PKT" in primary
         assert f"{ratio:.2f}x normal" in escalation
-        assert "triggers continuation into" in escalation
+        assert "no secondary continuation target" in escalation
         assert "Hard Invalidation & Refresh Anchor:" in invalidation and "$" in invalidation
-        first, second = sim["path_sequence"]["first_target"], sim["path_sequence"]["second_target"]
-        assert first["t_ms"] <= second["t_ms"]
+        assert not {"first_target", "second_target"}.intersection(sim["path_sequence"])
         assert "Continuous tail expansion" in escalation
         assert sim["projected_low"]["price"] < sim["projected_close"]["price"]
         assert sim["projected_close"]["price"] < sim["projected_high"]["price"]
@@ -1741,8 +1819,8 @@ def test_three_line_directive_uses_its_own_regime_not_htf_direction():
     })
 
     assert "Primary Call: BEARISH" in directive[0]
-    assert "HTF alignment: countertrend" in directive[0]
-    assert "HTF bias: BULLISH" not in directive[0]
+    assert "HTF alignment" not in directive[0]
+    assert "HTF bias" not in directive[0]
 
 
 def test_velocity_tail_scaling_and_directional_targets_are_smooth(monkeypatch):
@@ -2042,7 +2120,7 @@ def test_scenario_b_target_uses_dealer_call_wall_and_overview_fallback():
     overview = panels.qf_horizon_overview_html(sim)
     assert "SCENARIO B ACTIVE" in overview
     assert "Active locked destination: <strong>$47,000</strong>" in overview
-    assert "Primary liquidity magnet (dealer wall fallback): $47,000" in overview
+    assert "Reference options levels: Put wall $45,000 · Call wall $47,000" in overview
 
 
 def test_scenario_b_summary_switches_to_locked_reversal_levels():
@@ -2115,8 +2193,8 @@ def test_scenario_a_trade_zone_reaches_the_view_and_decision_card(direction, zon
 
 @pytest.mark.parametrize(
     ("horizon", "direction", "target", "expected_close", "spot"),
-    [("4h", "BULLISH", 120.0, 115.0, 105.0),
-     ("1d", "BEARISH", 80.0, 85.0, 95.0)],
+    [("4h", "BULLISH", 120.0, 120.0, 105.0),
+     ("1d", "BEARISH", 80.0, 80.0, 95.0)],
 )
 def test_scenario_b_syncs_steps_chart_and_horizon_decision(
         horizon, direction, target, expected_close, spot):
@@ -2647,15 +2725,11 @@ def test_path_sequence_uses_epoch_order_across_pkt_midnight_and_step_timestamps(
         {"price": 105_000, "t_ms": high_time},
         {"price": 95_000, "t_ms": low_time},
         101_000, "1d")
-    assert opened <= sequence["first_target"]["t_ms"] <= closed
-    assert opened <= sequence["second_target"]["t_ms"] <= closed
-    assert sequence["first_target"]["name"] == "projected_high"
-    assert sequence["first_target"]["time_pkt"] == "09:00 PKT"
-    assert sequence["second_target"]["name"] == "projected_low"
-    assert sequence["second_target"]["time_pkt"] == "05:00 PKT"
-    assert sequence["first_target"]["t_ms"] < sequence["second_target"]["t_ms"]
-    assert f"at 09:00 PKT" in sequence["sequence_text"]
-    assert f"by 05:00 PKT" in sequence["sequence_text"]
+    assert opened <= sequence["swing_high"]["t_ms"] <= closed
+    assert opened <= sequence["swing_low"]["t_ms"] <= closed
+    assert sequence["swing_high"]["time_pkt"] == "09:00 PKT"
+    assert sequence["swing_low"]["time_pkt"] == "05:00 PKT"
+    assert sequence["locked_destination"] == 101_000
 
     stamp = 1_700_100_000_000
     sim = qf_horizons.build_horizon("4h", _market(), stamp)
@@ -2671,10 +2745,8 @@ def test_path_sequence_uses_epoch_order_across_pkt_midnight_and_step_timestamps(
         )
         target_row = next(row for row in sim["step_breakdown"]
                           if row[price_key] == actual_price)
-        sequence_target = next(target for target in (
-            sim["path_sequence"]["first_target"],
-            sim["path_sequence"]["second_target"],
-        ) if target["name"] == target_name)
+        sequence_target = sim["path_sequence"][
+            "swing_high" if target_name == "projected_high" else "swing_low"]
         assert target_row[time_key] == sequence_target["time_pkt"]
 
 
@@ -3492,16 +3564,17 @@ def test_all_horizon_payloads_are_json_safe_and_breakdowns_complete():
     assert "Weekly Velocity Blocks" in overview
     assert "Pre-Allocated Velocity Level" in overview
     assert "Short Zone" in overview and "Long Zone" in overview
-    assert "Exact destination" in overview
+    assert "Locked destination" in overview
     assert "Target 1" not in overview and "Target 2" not in overview
     assert all(label in overview for label in (
-        "Primary Call:", "Velocity &amp; Sigma Escalation:", "Hard Invalidation"))
+        "Primary Call:", "Velocity is integrated in this destination:",
+        "Hard Invalidation &amp; Refresh Anchor:"))
     assert "Scenario A" in overview and "Scenario B" in overview
     assert "Invalidation A" in overview and "Invalidation B" in overview
     weekly["plan_status"] = "DOUBLE INVALIDATION — DRAWING BOARD"
     stand_down = panels.qf_horizon_overview_html(weekly)
     assert "DRAWING BOARD / STAND-DOWN" in stand_down
-    assert "No new directional call until the next scheduled anchor" in stand_down
+    assert "Stay flat until the next scheduled anchor" in stand_down
     assert "UTC" not in overview
 
 
@@ -3725,17 +3798,17 @@ def test_double_invalidation_is_audited_without_self_repair_or_calibration_write
     m.spot.last = 111.0
     row, event = qf_selfaudit.monitor_horizon_plan(
         store, m, "1d", opened + 4 * HOUR)
-    assert event == "INVALIDATED"
-    assert row["status"] == "INVALIDATED"
+    assert event == "DOUBLE FAILURE"
+    assert row["status"] == "DOUBLE FAILURE"
     assert row["version"] == 0
     history = store.qf_horizon_plans("1d", limit=10)
     failed = next(item for item in history if item["version"] == 0)
-    assert failed["status"] == "INVALIDATED"
+    assert failed["status"] == "DOUBLE FAILURE"
     assert failed["scored_ms"] == opened + 4 * HOUR
     assert failed["payload"] == payload
     assert failed["outcome"]["double_invalidated"]
-    assert failed["outcome"]["state"] == "INVALIDATED"
-    assert failed["outcome"]["status"] == "INVALIDATED"
+    assert failed["outcome"]["state"] == "DOUBLE FAILURE"
+    assert failed["outcome"]["status"] == "DOUBLE FAILURE"
     assert failed["outcome"]["scenario_a_breach_ms"] == opened + 2 * HOUR
     assert failed["outcome"]["scenario_b_breach_ms"] == opened + 4 * HOUR
     assert failed["outcome"]["tail_velocity_capture"]["updated"]
@@ -3747,7 +3820,7 @@ def test_double_invalidation_is_audited_without_self_repair_or_calibration_write
     store.close()
 
 
-def test_scenario_b_activation_queues_and_dispatches_one_complete_alert(monkeypatch):
+def test_scenario_a_target_hit_stops_before_later_invalidation(monkeypatch):
     from core import pipeline, qf_alerts, qf_selfaudit
     from core.store import Store
 
@@ -3851,11 +3924,8 @@ def test_open_alerts_use_unique_store_keys_for_all_horizons():
             store, m, fire_at, daily if horizon == "1d" else None)
         event = next(e for e in events if e.dedup_key == f"qf-horizon:{horizon}:{anchor}:open")
         assert "committed outlook · PKT" in event.headline
-        if horizon in ("4h", "1d", "1w"):
-            assert "one locked exact destination $" in event.headline
-            assert "first touch $" not in event.headline
-        else:
-            assert "first touch $" in event.headline
+        assert "one locked exact destination $" in event.headline
+        assert "first touch $" not in event.headline
         assert "expected close $" in event.headline
         assert "UTC" not in event.headline and " PKT" in event.headline
         assert "1. Primary Call:" in event.headline
@@ -4220,6 +4290,33 @@ def test_horizon_plan_rejections_are_logged_with_the_exact_reason(caplog):
     store.close()
 
 
+def test_unavailable_anchor_version_is_not_rewritten_mid_window(monkeypatch, caplog):
+    from core import qf_selfaudit
+    from core.store import Store
+
+    market = _market()
+    now = 1_700_100_000_000
+    opened, closed = qf_horizons.window_bounds("4h", now)
+    store = Store(":memory:")
+    plan_id = store.put_qf_horizon_plan(
+        "4h", opened, closed, opened, 3,
+        {"available": False, "reason": "legacy incomplete plan"},
+        status="SUPERSEDED",
+    )
+    monkeypatch.setattr(
+        qf_horizons, "build_horizon_bundle",
+        lambda *_args, **_kwargs: pytest.fail("an existing anchor must not be rewritten"))
+
+    with caplog.at_level("WARNING", logger="core.qf_selfaudit"):
+        row = qf_selfaudit.ensure_horizon_plan(store, market, "4h", now)
+
+    assert row["id"] == plan_id
+    assert row["version"] == 3
+    assert len(store.qf_horizon_plans("4h", limit=10)) == 1
+    assert "manual admin recovery is required" in caplog.text
+    store.close()
+
+
 def test_horizon_plan_with_unavailable_perp_is_logged_and_not_stored(caplog):
     from core import qf_selfaudit
     from core.store import Store
@@ -4473,7 +4570,7 @@ def test_volatility_root_cause_uses_continuous_log_range_severity():
     assert "volatility_range_severity" not in audit
 
 
-def test_exact_target_touch_then_invalidation_transitions_to_scenario_b():
+def test_exact_target_touch_stops_before_later_invalidation():
     from core import qf_selfaudit
     from core.store import Store
 
@@ -4504,10 +4601,10 @@ def test_exact_target_touch_then_invalidation_transitions_to_scenario_b():
 
     m.spot.last = 94.0
     row, _ = qf_selfaudit.monitor_horizon_plan(store, m, "4h", open_ms + 3 * HOUR)
-    assert row["status"] == "SCENARIO B ACTIVE"
-    assert row["outcome"]["state"] == "SCENARIO B ACTIVE"
-    assert row["outcome"]["scenario_a_hit"] is False
-    assert row["outcome"]["target_hit"] is False
+    assert row["status"] == "SCENARIO A TARGET HIT"
+    assert row["outcome"]["state"] == "SCENARIO A TARGET HIT"
+    assert row["outcome"]["scenario_a_hit"] is True
+    assert row["outcome"]["target_hit"] is True
     store.close()
 
 

@@ -136,7 +136,7 @@ def test_scenario_b_active_view_has_no_scenario_a_levels_or_text():
     assert view["projected_low"]["price"] > 70.0
     assert "A-only" not in encoded
     directive = "\n".join(sim["three_line_directive"])
-    assert "$150" not in directive and "$80" not in directive
+    assert "$150" not in directive
     assert "Scenario A" not in directive
     assert view["higher_tf_bridge"] == {}
 

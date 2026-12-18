@@ -21,7 +21,6 @@ from core.qf_audit_team import (
     clamp_calibration,
 )
 from core import qf_policy
-from core.qf_policy import calibration_writes_enabled
 
 log = logging.getLogger(__name__)
 GRAVITY_LABELS = ("est. liquidation zone", "air pocket", "call wall", "put wall", "gamma flip")
@@ -1292,6 +1291,11 @@ def ensure_horizon_plan(store, m, horizon: str, now_ms: int,
             previous_available = (previous.get("payload") or {}).get("available") is not False
             if previous_available:
                 return previous
+            log.warning(
+                "QF %s plan not replaced: anchored version %s already exists for "
+                "window_open_ms=%d; manual admin recovery is required.",
+                horizon, previous.get("version"), open_ms)
+            return previous
     if not open_ms <= int(now_ms) < close_ms:
         log.warning(
             "QF %s plan not inserted: now_ms=%d is outside current window [%d, %d).",
@@ -1333,7 +1337,14 @@ def ensure_horizon_plan(store, m, horizon: str, now_ms: int,
              if int(row.get("window_open_ms") or 0) == open_ms),
             default=int(previous.get("version") or 0),
         ) + 1
+    payload["version"] = version
     frames = getattr(getattr(m, "spot", None), "frames", {}) or {}
+    contract_violations = qf_horizons.validate_ab_contract(payload)
+    if contract_violations:
+        log.warning(
+            "QF %s plan not inserted: A/B contract violations: %s.",
+            horizon, "; ".join(contract_violations))
+        return None
     base_candle = qf_horizons.HORIZONS[horizon].base_candle
     issue = _horizon_plan_issue(payload, open_ms, frames, base_candle)
     if issue is not None:
@@ -1399,35 +1410,11 @@ def _queue_scenario_b_activation_alert(store, row: dict, payload: dict,
         headline, breach_price)
 
 
-def _queue_double_invalidation_reanchor_alert(store, row: dict, now_ms: int) -> None:
-    if store is None or not hasattr(store, "add_market_alert"):
-        return
-    payload = row.get("payload") or {}
-    horizon = str(row.get("horizon") or "")
-    opened = int(row.get("window_open_ms") or 0)
-    version = int(row.get("version") or 0)
-    target = payload.get("exact_target_price")
-    target_text = f"${float(target):,.2f}" if target is not None else "unavailable"
-    origin = payload.get("origin")
-    origin_text = f"${float(origin):,.2f}" if origin is not None else "unavailable"
-    store.add_market_alert(
-        int(now_ms), "qf_double_invalidation_reanchor",
-        f"qf-horizon:{horizon}:{opened}:v{version}:DOUBLE_INVALIDATION_REANCHOR",
-        f"{horizon.upper()} DOUBLE INVALIDATION · calibrated v{version} re-anchor active "
-        f"at {origin_text}; new Scenario A destination {target_text}. "
-        f"Scheduled window anchor {opened}.",
-        float(origin) if origin is not None else None)
-
-
 def _recover_double_invalidated_plan(store, m, row: dict, postmortem: dict,
                                      now_ms: int, daily_plan: dict | None) -> dict:
-    """Keep double-invalidated plans closed while automatic self-repair is disabled."""
-    if not calibration_writes_enabled():
-        return row
-    from core import qf_horizons
-
+    """Record a terminal double failure without rewriting its anchored plan."""
     horizon = str(row["horizon"])
-    open_ms, close_ms = int(row["window_open_ms"]), int(row["window_close_ms"])
+    open_ms = int(row["window_open_ms"])
     version = int(row.get("version") or 0)
     failed_payload = row.get("payload") or {}
     actual_high = postmortem.get("actual_high")
@@ -1447,76 +1434,31 @@ def _recover_double_invalidated_plan(store, m, row: dict, postmortem: dict,
         postmortem["failure_classification"] = "whipsaw_reversal"
     postmortem["expected_range"] = float(expected_range or 0.0)
     postmortem["realized_range"] = realized_range
-    postmortem["state"] = "INVALIDATED"
-    postmortem["status"] = "INVALIDATED"
+    postmortem["state"] = "DOUBLE FAILURE"
+    postmortem["status"] = "DOUBLE FAILURE"
+    postmortem["double_invalidated"] = True
     if not store.update_qf_horizon_plan(
-            row["id"], "INVALIDATED", now_ms, postmortem, score=True):
+            row["id"], "DOUBLE FAILURE", now_ms, postmortem, score=True):
         raise RuntimeError(f"Could not persist {horizon} double-invalidation post-mortem.")
 
     lesson = (
-        f"{horizon} DOUBLE INVALIDATION: Scenario A breached at "
+        f"{horizon} DOUBLE FAILURE: Scenario A breached at "
         f"{postmortem.get('scenario_a_breach_ms')}; Scenario B breached at "
         f"{postmortem.get('scenario_b_breach_ms')}. "
         f"{postmortem.get('root_cause', 'Root cause unavailable.')}"
     )
     store.put_qf_selfaudit(
         "horizon_double", horizon, open_ms, version, now_ms, postmortem, lesson)
-    from core.framework_lock import calibration_mutations_enabled
-    if not calibration_mutations_enabled():
-        if not store.update_qf_horizon_plan(
-                row["id"], "STAND ASIDE", now_ms,
-                {"state": "STAND ASIDE", "auto_recalibration": "disabled; audit only"},
-                score=True):
-            raise RuntimeError(f"Could not persist {horizon} stand-aside state.")
-        return store.qf_horizon_plan(horizon, open_ms) or row
-
     record_audit_lesson(
         summary=lesson,
-        root_cause=str(postmortem.get("root_cause") or "DOUBLE INVALIDATION"),
+        root_cause=str(postmortem.get("root_cause") or "DOUBLE FAILURE"),
         helpful_clues=[f"scenario A breach: {postmortem.get('scenario_a_breach_ms')}",
                        f"scenario B breach: {postmortem.get('scenario_b_breach_ms')}"],
         entry_id=f"horizon-double:{horizon}:{open_ms}:v{version}",
         details={"failed_plan": row.get("payload") or {}, "postmortem": postmortem},
         preserve=True,
     )
-
-    latest = store.qf_horizon_plan(horizon, open_ms)
-    latest_payload = (latest or {}).get("payload") or {}
-    recovery = latest_payload.get("auto_recovery")
-    if latest is not None and latest.get("id") != row.get("id") and isinstance(recovery, dict):
-        if recovery.get("failed_version") == version:
-            _queue_double_invalidation_reanchor_alert(store, latest, now_ms)
-            return latest
-
-    recovery_result = qf_horizons.recalibrate_on_double_failure(
-        store, m, row, postmortem, now_ms, daily_plan)
-    if recovery_result["state"] != "RECALIBRATED":
-        store.update_qf_horizon_plan(
-            row["id"], "INVALIDATED", now_ms,
-            {"state": "INVALIDATED", "auto_recalibration": recovery_result}, score=True)
-        return store.qf_horizon_plan(horizon, open_ms) or row
-
-    replacement = recovery_result["payload"]
-    frames = getattr(getattr(m, "spot", None), "frames", {}) or {}
-    if _horizon_plan_issue(
-            replacement, open_ms, frames, qf_horizons.HORIZONS[horizon].base_candle):
-        raise RuntimeError(f"Refusing to persist an invalid recalibrated {horizon} plan.")
-    versions = store.qf_horizon_plans(horizon=horizon, limit=10000)
-    next_version = max(
-        (int(item["version"]) for item in versions
-         if int(item["window_open_ms"]) == open_ms),
-        default=version,
-    ) + 1
-    replacement["version"] = next_version
-    store.put_qf_horizon_plan(
-        horizon, open_ms, close_ms, now_ms, next_version, replacement,
-        status="RECALIBRATED · SCENARIO A ACTIVE",
-    )
-    active = store.qf_horizon_plan(horizon, open_ms)
-    if active is None or not isinstance((active.get("payload") or {}).get("auto_recovery"), dict):
-        raise RuntimeError(f"Replacement {horizon} plan was not persisted.")
-    _queue_double_invalidation_reanchor_alert(store, active, now_ms)
-    return active
+    return store.qf_horizon_plan(horizon, open_ms) or row
 
 
 def recalibrate_horizon_anchors_once(store, m, now_ms: int,
@@ -1559,6 +1501,14 @@ def recalibrate_horizon_anchors_once(store, m, now_ms: int,
              if int(row.get("window_open_ms") or 0) == window_open),
             default=-1,
         ) + 1
+        payload["version"] = version
+        payload["manual_admin_recovery"] = True
+        violations = qf_horizons.validate_ab_contract(
+            payload, allow_admin_recovery=True)
+        if violations:
+            raise RuntimeError(
+                f"Refusing to persist the manually recalibrated {horizon} plan: "
+                f"{'; '.join(violations)}")
         plan_id = store.put_qf_horizon_plan(
             horizon, window_open, window_close, int(now_ms), version, payload,
             status="SCENARIO A ACTIVE",
@@ -1613,7 +1563,9 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
     if status.startswith("DOUBLE INVALIDATION") or (
             status == "INVALIDATED" and (row.get("outcome") or {}).get("double_invalidated")):
         return row, "INVALIDATED"
-    if status in ("SCENARIO B TARGET HIT", "CLOSED", "GRADED", "SUPERSEDED",
+    if status in ("SCENARIO A TARGET HIT", "SCENARIO B TARGET HIT",
+                  "DOUBLE FAILURE", "CONTRACT VIOLATION — STOPPED",
+                  "CLOSED", "GRADED", "SUPERSEDED",
                   "STAND ASIDE", "RECALIBRATION CAP REACHED", "WINDOW CLOSING"):
         return row, None
     price = getattr(getattr(m, "spot", None), "last", None)
@@ -1683,8 +1635,10 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
         target_price = float(target["price"])
         name = str(target.get("name") or "").lower()
         anchor_price = payload.get("origin") or price or target_price
-        high_target = "high" in name or (
-            not name and target_price >= float(anchor_price))
+        high_target = (
+            False if "low" in name else
+            True if "high" in name else
+            target_price >= float(anchor_price))
         observations = observed
         if observations is not None and earliest_ms is not None:
             observations = observations[
@@ -1713,7 +1667,29 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
     if status in ("ON-TRACK", "TARGET HIT", "INVALIDATED"):
         status = "SCENARIO A ACTIVE"
 
-    if status in ("SCENARIO A ACTIVE", "SCENARIO A TARGET HIT"):
+    def transition_violations(next_status: str, updates: dict) -> list[str]:
+        previous_status = (
+            "SCENARIO A ACTIVE" if status.startswith("RECALIBRATED")
+            else status
+        )
+        return qf_horizons.validate_ab_contract(
+            {**payload, **updates},
+            previous_state=previous_status, next_state=next_status)
+
+    def stop_on_contract_violation(next_status: str, updates: dict) -> bool:
+        violations = transition_violations(next_status, updates)
+        if not violations:
+            return False
+        log.warning(
+            "QF %s refused %s transition: A/B contract violations: %s",
+            horizon, next_status, "; ".join(violations))
+        store.update_qf_horizon_plan(
+            row["id"], "CONTRACT VIOLATION — STOPPED", now_ms,
+            {"state": "CONTRACT VIOLATION — STOPPED",
+             "contract_violations": violations}, score=True)
+        return True
+
+    if status == "SCENARIO A ACTIVE":
         a_breach = first_close_breach(invalidation_a)
         if a_breach is not None:
             a_breach_ms = a_breach["close_ms"]
@@ -1721,21 +1697,26 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
             a_breach_side = a_breach["side"]
             a_breach_level = a_breach["level"]
             prior_outcome = row.get("outcome") or {}
-            store.update_qf_horizon_plan(
-                row["id"], "SCENARIO B ACTIVE", now_ms,
-                {"state": "SCENARIO B ACTIVE", "scenario_b_activated_ms": a_breach_ms,
+            updates = {
+                "state": "SCENARIO B ACTIVE", "scenario_b_activated_ms": a_breach_ms,
                  "scenario_a_breach_ms": a_breach_ms,
                  "scenario_a_breach_price": a_breach_price,
                  "scenario_a_breach_level": {a_breach_side: a_breach_level},
                  "invalidation_breach_basis": a_breach["basis"],
+                 "invalidation_a_breach_basis": a_breach["basis"],
                  "invalidation_close_price": a_breach_price,
                  "invalidation_close_ms": a_breach_ms,
+                 "invalidation_a_close_ms": a_breach_ms,
                  "invalidation_wick_touched": a_breach["wick_touched"],
                  "invalidation_a_breached": True,
                  "scenario_a_hit": False,
                  "target_hit": False,
                  "target_hit_ms": None,
-                 "price": current_price})
+                 "price": current_price}
+            if stop_on_contract_violation("SCENARIO B ACTIVE", updates):
+                return store.qf_horizon_plan(
+                    horizon, row["window_open_ms"]) or row, "CONTRACT VIOLATION"
+            store.update_qf_horizon_plan(row["id"], "SCENARIO B ACTIVE", now_ms, updates)
             row = store.qf_horizon_plan(horizon, row["window_open_ms"]) or row
             status = "SCENARIO B ACTIVE"
             invalidated = "INVALIDATED"
@@ -1796,8 +1777,8 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
                 actual_high = max(actual_high, float(price)) if actual_high is not None else float(price)
                 actual_low = min(actual_low, float(price)) if actual_low is not None else float(price)
             outcome = {
-                "state": "INVALIDATED",
-                "status": "INVALIDATED",
+                "state": "DOUBLE FAILURE",
+                "status": "DOUBLE FAILURE",
                 "double_invalidated": True,
                 "price": current_price,
                 "invalidation_a": invalidation_a,
@@ -1829,24 +1810,31 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
                 "root_cause": "double_invalidation_regime_shock",
                 "mistake": "Both pre-committed scenarios were invalidated; stand down until the next anchor.",
             }
+            if stop_on_contract_violation("DOUBLE FAILURE", outcome):
+                return store.qf_horizon_plan(
+                    horizon, row["window_open_ms"]) or row, "CONTRACT VIOLATION"
             audit = qf_audit_team.rectify(
-                store, horizon, payload, outcome, "DOUBLE INVALIDATION — DRAWING BOARD", now_ms)
+                store, horizon, payload, outcome, "DOUBLE FAILURE — FLAT", now_ms)
             outcome.update(audit)
             store.update_qf_horizon_plan(
-                row["id"], "INVALIDATED", b_breach_ms, outcome, score=True)
+                row["id"], "DOUBLE FAILURE", b_breach_ms, outcome, score=True)
             invalidated_row = store.qf_horizon_plan(
                 horizon, row["window_open_ms"]) or row
-            return invalidated_row, "INVALIDATED"
+            return invalidated_row, "DOUBLE FAILURE"
 
     if status == "SCENARIO B ACTIVE":
         b_target = payload.get("scenario_b_target") or (
             payload.get("scenario_b_plan") or {}).get("target") or {}
         b_hit_ms = target_hit_ms(b_target, scenario_b_activation)
         if b_hit_ms is not None:
+            updates = {"state": "SCENARIO B TARGET HIT", "target": b_target,
+                       "price": current_price}
+            if stop_on_contract_violation("SCENARIO B TARGET HIT", updates):
+                return store.qf_horizon_plan(
+                    horizon, row["window_open_ms"]) or row, "CONTRACT VIOLATION"
             store.update_qf_horizon_plan(
-                row["id"], "SCENARIO B TARGET HIT", now_ms,
-                {"state": "SCENARIO B TARGET HIT", "target": b_target,
-                 "price": current_price}, target_hit_ms=b_hit_ms)
+                row["id"], "SCENARIO B TARGET HIT", now_ms, updates,
+                target_hit_ms=b_hit_ms)
             return store.qf_horizon_plan(horizon, row["window_open_ms"]) or row, invalidated
         return row, invalidated
 
@@ -1860,21 +1848,13 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
             primary_side = "UP"
         elif regime == "BEARISH":
             primary_side = "DOWN"
-        target_price = None
-        if primary_side in ("UP", "DOWN"):
+        target_price = payload.get("primary_target_price", exact_target)
+        if target_price is None and primary_side in ("UP", "DOWN"):
             endpoint = payload.get("projected_high" if primary_side == "UP" else "projected_low") or {}
             endpoint_price = endpoint.get("price")
-            exact_is_directional = (
-                exact_target is not None
-                and (float(exact_target) > origin if primary_side == "UP"
-                     else float(exact_target) < origin)
-            )
-            target_price = (
-                float(exact_target) if exact_is_directional
-                else float(endpoint_price) if endpoint_price is not None else None
-            )
+            target_price = float(endpoint_price) if endpoint_price is not None else None
         target = (
-            {"name": "projected_high" if primary_side == "UP" else "projected_low",
+            {"name": "projected_close",
              "price": target_price}
             if target_price is not None else {}
         )
@@ -1884,17 +1864,17 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
             "exact_target_touched": exact_target_touch_ms is not None,
         }
         if exact_target_touch_ms is not None:
-            if horizon in ("1d", "1w", "1M"):
-                store.update_qf_horizon_plan(
-                    row["id"], status, now_ms,
-                    {**outcome_update, "scenario_a_hit": False,
-                     "target_hit": False, "state": status, "price": current_price})
-                return store.qf_horizon_plan(horizon, row["window_open_ms"]) or row, None
+            updates = {
+                **outcome_update, "state": "SCENARIO A TARGET HIT",
+                "target": target, "scenario_a_hit": True, "target_hit": True,
+                "price": current_price,
+            }
+            if stop_on_contract_violation("SCENARIO A TARGET HIT", updates):
+                return store.qf_horizon_plan(
+                    horizon, row["window_open_ms"]) or row, "CONTRACT VIOLATION"
             store.update_qf_horizon_plan(
                 row["id"], "SCENARIO A TARGET HIT", exact_target_touch_ms,
-                {**outcome_update, "state": "SCENARIO A TARGET HIT", "target": target,
-                 "scenario_a_hit": True, "target_hit": True,
-                 "price": current_price}, target_hit_ms=exact_target_touch_ms)
+                updates, target_hit_ms=exact_target_touch_ms)
             return store.qf_horizon_plan(horizon, row["window_open_ms"]) or row, None
     return row, invalidated
 
@@ -1953,7 +1933,7 @@ def persist_and_grade(store, m, now_ms: int, daily_plan: dict | None = None) -> 
             if was_superseded:
                 final_status = "SUPERSEDED"
             elif outcome.get("double_invalidated"):
-                final_status = "INVALIDATED"
+                final_status = "DOUBLE FAILURE"
             elif outcome.get("invalidation_a_breached"):
                 final_status = ("SCENARIO B TARGET HIT" if outcome.get("scenario_b_recovery")
                                 else "SCENARIO B ACTIVE")
@@ -1962,8 +1942,44 @@ def persist_and_grade(store, m, now_ms: int, daily_plan: dict | None = None) -> 
                 final_status = "SCENARIO A TARGET HIT"
             else:
                 final_status = "CLOSED"
+            transition_payload = {
+                **(row.get("payload") or {}),
+                **outcome,
+                "invalidation_a_close_ms": (
+                    outcome.get("invalidation_a_close_ms")
+                    or outcome.get("invalidation_close_ms")),
+                "invalidation_a_breach_basis": (
+                    outcome.get("invalidation_a_breach_basis")
+                    or outcome.get("invalidation_breach_basis")),
+            }
+            transition_from = status or "SCENARIO A ACTIVE"
+            transition_violations = []
+            if (outcome.get("invalidation_a_breached")
+                    and qf_horizons._ab_state(transition_from) == "A_ACTIVE"):
+                transition_violations = qf_horizons.validate_ab_contract(
+                    transition_payload,
+                    previous_state=transition_from,
+                    next_state="SCENARIO B ACTIVE",
+                    allow_admin_recovery=bool(
+                        transition_payload.get("manual_admin_recovery")))
+                if not transition_violations:
+                    transition_from = "SCENARIO B ACTIVE"
+            transition_violations.extend(qf_horizons.validate_ab_contract(
+                transition_payload,
+                previous_state=transition_from,
+                next_state=final_status,
+                allow_admin_recovery=bool(
+                    transition_payload.get("manual_admin_recovery"))))
+            if transition_violations:
+                transition_violations = list(dict.fromkeys(transition_violations))
+                log.warning(
+                    "QF %s graded transition to %s violates the A/B contract: %s",
+                    row.get("horizon"), final_status, "; ".join(transition_violations))
+                final_status = "CONTRACT VIOLATION — STOPPED"
+                outcome["contract_violations"] = transition_violations
             outcome["scenario_state"] = final_status
             outcome["state"] = final_status
+            outcome["status"] = final_status
             lesson = outcome.get("lesson") or outcome.get("mistake") or \
                 "The forecast matched direction, levels, close, sequence and volatility."
             from core import qf_audit_team

@@ -226,36 +226,30 @@ def _primary_target_from_bands(sim: dict) -> tuple[float | None, str]:
 
 
 def _sync_primary_target(sim: dict) -> None:
-    price, side = _primary_target_from_bands(sim)
-    endpoint_horizons = ("1h", "4h", "1w", "1M")
-    if str(sim.get("horizon") or "") in endpoint_horizons and side in ("UP", "DOWN"):
-        level = sim.get("projected_high" if side == "UP" else "projected_low") or {}
-        if level.get("price") is not None:
-            price = float(level["price"])
+    close = sim.get("projected_close") or {}
+    price = _finite(close.get("price"))
+    if price is None:
+        price = _finite(sim.get("exact_target_price"))
+    regime = str(sim.get("directional_regime") or "").lower()
+    if regime == "bullish":
+        side = "UP"
+    elif regime == "bearish":
+        side = "DOWN"
+    else:
+        _, side = _primary_target_from_bands(sim)
+    if price is not None:
+        price = round(price, 2)
+        sim["exact_target_price"] = price
+        sim["expected_close"] = price
+        if isinstance(close, dict):
+            close["price"] = price
     sim["primary_target_price"] = round(price, 2) if price is not None else None
     sim["primary_target_side"] = side
-    target = dict((sim.get("path_sequence") or {}).get("first_target") or {})
+    target = {}
     if price is not None:
         target["price"] = round(price, 2)
-        target["name"] = (
-            "projected_high" if side == "UP"
-            else "projected_low" if side == "DOWN" else "projected_close")
-        level = (
-            sim.get("projected_high") if side == "UP"
-            else sim.get("projected_low") if side == "DOWN"
-            else sim.get("projected_close"))
-        origin = _finite(sim.get("origin"))
-        exact = sim.get("exact_target_price")
-        exact_is_directional = (
-            side in ("UP", "DOWN") and exact is not None and origin is not None
-            and (float(exact) > origin if side == "UP" else float(exact) < origin)
-        )
-        if str(sim.get("horizon") or "") in ("4h", "1w", "1M"):
-            exact_is_directional = False
-        target_time = (
-            sim.get("exact_target_time_ms") if exact_is_directional
-            else level.get("t_ms") if isinstance(level, dict) else None
-        )
+        target["name"] = "projected_close"
+        target_time = close.get("t_ms") or sim.get("exact_target_time_ms")
         if target_time is not None:
             target["t_ms"] = int(target_time)
     if target.get("t_ms") is not None:
@@ -264,19 +258,7 @@ def _sync_primary_target(sim: dict) -> None:
 
 
 def _sync_secondary_target(sim: dict) -> None:
-    sequence = sim.get("path_sequence") or {}
-    secondary = dict(sequence.get("second_target") or {})
-    if (str(sim.get("horizon") or "") in ("1w", "1M")
-            and str(sim.get("directional_regime") or "").lower() == "bearish"):
-        high = sim.get("projected_high") or {}
-        if high.get("price") is not None:
-            secondary = {
-                "name": "projected_high",
-                **high,
-                "time_pkt": _pkt_time(int(high["t_ms"]), include_date=True)
-                if high.get("t_ms") is not None else "—",
-            }
-    sim["secondary_target"] = secondary
+    sim["secondary_target"] = {}
 
 
 def candle_open_ms(horizon: str, now_ms: int) -> int:
@@ -1090,21 +1072,41 @@ def _path_sequence(projected_high: dict, projected_low: dict, close: float,
                    horizon: str = "4h", velocity_side: str | None = None) -> dict:
     high = {"name": "projected_high", **projected_high}
     low = {"name": "projected_low", **projected_low}
-    first, second = sorted((high, low), key=lambda target: int(target["t_ms"]))
     include_date = horizon in ("1w", "1M")
-    first["time_pkt"] = _pkt_time(int(first["t_ms"]), include_date)
-    second["time_pkt"] = _pkt_time(int(second["t_ms"]), include_date)
-    sequence_text = (
-        f"First {'rallies' if first['name'] == 'projected_high' else 'dips'} to "
-        f"${float(first['price']):,.0f} at {first['time_pkt']}, then "
-        f"{'reverses down' if second['name'] == 'projected_low' else 'reverses up'} toward "
-        f"${float(second['price']):,.0f} by {second['time_pkt']}."
-    )
+    if high.get("t_ms") is not None:
+        high["time_pkt"] = _pkt_time(int(high["t_ms"]), include_date)
+    if low.get("t_ms") is not None:
+        low["time_pkt"] = _pkt_time(int(low["t_ms"]), include_date)
     return {
-        "first_target": first,
-        "second_target": {**second, "final_close": round(float(close), 2)},
+        "swing_high": high,
+        "swing_low": low,
         "final_close": round(float(close), 2),
-        "sequence_text": sequence_text,
+        "locked_destination": round(float(close), 2),
+    }
+
+
+def _scenario_b_reversal_zone(
+        target_price: float, direction: str, invalidation_a: dict,
+        range_width: float) -> dict:
+    half_width = max(range_width * 0.08, abs(target_price) * 0.0005)
+    low, high = target_price - half_width, target_price + half_width
+    direction = str(direction).upper()
+    if direction == "BULLISH" and invalidation_a.get("above") is not None:
+        level = float(invalidation_a["above"])
+        low = max(low, level)
+        high = max(high, low + 2.0 * half_width)
+        directive = f"Reclaim zone at/above Invalidation A ${level:,.0f}."
+    elif direction == "BEARISH" and invalidation_a.get("below") is not None:
+        level = float(invalidation_a["below"])
+        high = min(high, level)
+        low = min(low, high - 2.0 * half_width)
+        directive = f"Reject zone at/below Invalidation A ${level:,.0f}."
+    else:
+        directive = f"{direction.title()} reversal zone."
+    return {
+        "low": round(low, 2),
+        "high": round(high, 2),
+        "directive": directive,
     }
 
 
@@ -1120,8 +1122,6 @@ def _precommit_scenarios(sim: dict) -> None:
                  "BULLISH" if regime == "bullish" else
                  "BEARISH" if regime == "bearish" else "RANGE")
     invalidation_a = dict(sim.get("invalidation") or {})
-    a_sequence = sim.get("path_sequence") or _path_sequence(
-        high, low, float(close), str(sim.get("horizon") or "4h"), side)
     if direction == "BULLISH":
         b_direction, b_target, b_invalidation = "BEARISH", dict(low), {
             "above": round(float(sim.get("origin") or close), 2)}
@@ -1139,11 +1139,12 @@ def _precommit_scenarios(sim: dict) -> None:
                 float(invalidation_a["above"]) + 0.25 * (
                     float(high["price"]) - float(low["price"]))), 2)
     origin = float(sim.get("origin") or close)
-    b_close = round(0.80 * float(b_target["price"]) + 0.20 * origin, 2)
+    b_close = round(float(b_target["price"]), 2)
     scenario_a = {
         "direction": direction,
         "conviction_status": str(sim.get("conviction_status") or "directional_agreement"),
         "sigma_band": str(sim.get("active_sigma_band") or "1σ"),
+        "primary_target_price": round(float(close), 2),
         "exact_target_price": float(sim.get("exact_target_price") or close),
         "exact_target_time_pkt": str(sim.get("exact_target_time_pkt") or "—"),
         "expected_close": round(float(close), 2),
@@ -1165,16 +1166,17 @@ def _precommit_scenarios(sim: dict) -> None:
         "band997_high": json_safe_copy(sim.get("band997_high") or []),
         "band997_low": json_safe_copy(sim.get("band997_low") or []),
     }
-    if str(sim.get("horizon") or "") not in ("1h", "4h", "1d", "1w"):
-        scenario_a["first_target"] = dict(a_sequence.get("first_target") or {})
-        scenario_a["second_target"] = dict(a_sequence.get("second_target") or {})
     scenario_b = {
         "direction": b_direction,
         "trigger": {"condition": "invalidation_a breached",
                     "levels": invalidation_a},
         "target": dict(b_target),
+        "primary_target_price": round(float(b_target["price"]), 2),
         "expected_close": b_close,
         "invalidation_b": b_invalidation,
+        "trade_zone": _scenario_b_reversal_zone(
+            float(b_target["price"]), b_direction, invalidation_a,
+            float(high["price"]) - float(low["price"])),
     }
     sim["scenario_a"] = scenario_a
     sim["scenario_b_plan"] = scenario_b
@@ -1197,17 +1199,37 @@ def _trade_zones(projected_high: dict, projected_low: dict, invalidation: dict,
     short_high = round(float(projected_high["price"]) + half_width, 2)
     long_low = round(float(projected_low["price"]) - half_width, 2)
     long_high = round(float(projected_low["price"]) + half_width, 2)
-    short_invalidation = invalidation.get("above", short_high)
-    long_invalidation = invalidation.get("below", long_low)
+    long_invalidation = invalidation.get("below")
+    if long_invalidation is not None:
+        zone_width = max(long_high - long_low, 2.0 * half_width)
+        long_low = max(long_low, float(long_invalidation))
+        long_high = max(long_high, long_low + zone_width)
+    short_invalidation = invalidation.get("above")
+    if short_invalidation is not None:
+        zone_width = max(short_high - short_low, 2.0 * half_width)
+        short_high = min(short_high, float(short_invalidation))
+        short_low = min(short_low, short_high - zone_width)
     return {
         "short_zone": {
-            "low": short_low, "high": short_high,
-            "directive": f"Look for Short rejection if price sweeps into ${short_low:,.0f}–${short_high:,.0f} and stalls.",
+            "low": round(short_low, 2), "high": round(short_high, 2),
+            "directive": (
+                f"Look for Short rejection at or below Invalidation A "
+                f"${float(short_invalidation):,.0f}."
+                if short_invalidation is not None else
+                f"Look for Short rejection if price sweeps into ${short_low:,.0f}–${short_high:,.0f} and stalls."
+            ),
         },
         "long_zone": {
-            "low": long_low, "high": long_high, "invalidation": round(float(long_invalidation), 2),
-            "directive": f"Look for Long reversal if price sweeps into ${long_low:,.0f}–${long_high:,.0f} "
-                         f"and holds above ${float(long_invalidation):,.0f}.",
+            "low": round(long_low, 2), "high": round(long_high, 2),
+            "invalidation": (
+                round(float(long_invalidation), 2)
+                if long_invalidation is not None else None),
+            "directive": (
+                f"Look for Long reversal in ${long_low:,.0f}–${long_high:,.0f}; "
+                f"zone is at or above Invalidation A ${float(long_invalidation):,.0f}."
+                if long_invalidation is not None else
+                f"Look for Long reversal if price sweeps into ${long_low:,.0f}–${long_high:,.0f}."
+            ),
         },
     }
 
@@ -1329,9 +1351,6 @@ def _candle_formation(open_price: float, high: float, low: float, close: float) 
 
 
 def _three_line_directive(sim: dict) -> list[str]:
-    sequence = sim.get("path_sequence") or {}
-    first = sequence.get("first_target") or {}
-    second = sequence.get("second_target") or {}
     horizon = str(sim.get("horizon") or "4h")
     side = str(sim.get("primary_target_side") or sim.get("velocity_side") or
                ("UP" if str(sim.get("directional_regime") or "").lower() == "bullish" else "DOWN"))
@@ -1339,12 +1358,6 @@ def _three_line_directive(sim: dict) -> list[str]:
     regime = str(sim.get("directional_regime") or "neutral").lower()
     direction = regime.upper() if regime in ("bullish", "bearish") else "RANGE"
     band = str(sim.get("active_sigma_band") or "1σ")
-    target = sim.get("primary_target") or {}
-    secondary = sim.get("secondary_target") or {}
-    primary_price = target.get("price", first.get("price"))
-    primary_time = target.get("t_ms", first.get("t_ms"))
-    secondary_price = secondary.get("price", second.get("price"))
-    secondary_time = secondary.get("t_ms", second.get("t_ms"))
     include_date = horizon in ("1w", "1M")
 
     def directive_time(timestamp_ms: int | None) -> str:
@@ -1355,19 +1368,8 @@ def _three_line_directive(sim: dict) -> list[str]:
         pkt = datetime.fromtimestamp(int(timestamp_ms) / 1000 + 5 * 60 * 60, timezone.utc)
         return f"{pkt:%Y-%m-%d %H:%M} PKT"
 
-    first_time = directive_time(int(primary_time)) if primary_time else "—"
-    second_time = directive_time(int(secondary_time)) if secondary_time else "—"
     exact_price = sim.get("exact_target_price")
     exact_time = str(sim.get("exact_target_time_pkt") or "—")
-    elasticity = max(float(sim.get("velocity_elasticity") or 0.65), 1e-6)
-    expansion_weight = max(0.0, min(
-        1.0, (float(sim.get("velocity_expansion_factor") or 1.0) - 1.0) / elasticity))
-    sigma2 = float(sim.get("sigma2_up" if bullish else "sigma2_dn")
-                   or sim.get("origin") or 0.0)
-    sigma3 = float(sim.get("sigma3_up" if bullish else "sigma3_dn")
-                   or sigma2)
-    trigger_price = sigma2 + expansion_weight * (sigma3 - sigma2)
-    trigger_band = f"{2.0 + expansion_weight:.2f}σ"
     invalidation = sim.get("invalidation") or {}
     invalidation_price = invalidation.get("below" if bullish else "above")
     if invalidation_price is None:
@@ -1375,26 +1377,22 @@ def _three_line_directive(sim: dict) -> list[str]:
     velocity = float(sim.get("velocity_ratio") or 0.0)
     velocity_label = (
         f"Continuous tail expansion Eᵥ={float(sim.get('velocity_expansion_factor') or 1.0):.2f}x")
-    alignment = str(sim.get("higher_tf_alignment") or "unavailable")
     money = lambda value: f"${float(value):,.0f}" if value is not None else "—"
     close = (sim.get("projected_close") or {}).get("price")
     if close is None:
-        close = sequence.get("final_close", sim.get("origin"))
+        close = sim.get("origin")
     refresh_ms = sim.get("window_close_ms")
     refresh = directive_time(int(refresh_ms)) if refresh_ms else "— PKT"
     invalidation_side = "below" if bullish else "above"
     primary_line = (
-        f"1. Primary Call: {direction} ±{band}; one locked exact destination "
-        f"{money(exact_price)} at {exact_time}; expected close {money(close)}. "
-        f"HTF alignment: {alignment}."
-        if horizon in ("1h", "4h", "1d", "1w") and exact_price is not None else
-        f"1. Primary Call: {direction} ±{band}; first touch {money(primary_price)} around "
-        f"{first_time}; second rotation {money(secondary_price)} by {second_time}; "
-        f"expected close {money(close)}. HTF alignment: {alignment}.")
+        f"1. Primary Call: {direction}; one locked exact destination "
+        f"{money(exact_price)} at {exact_time}; expected close {money(close)} "
+        f"(terminal band ±{band}).")
     return [
         primary_line,
-        f"2. Velocity & Sigma Escalation: {velocity:.2f}x normal — {velocity_label}; "
-        f"{money(trigger_price)} triggers continuation into ±{trigger_band}.",
+        f"2. Velocity & Sigma Escalation: Velocity is integrated in this destination: "
+        f"{velocity:.2f}x normal — "
+        f"{velocity_label}; no secondary continuation target.",
         f"3. Hard Invalidation & Refresh Anchor: thesis fails {invalidation_side} "
         f"{money(invalidation_price)}; anchor refreshes at {refresh}.",
     ]
@@ -1583,8 +1581,10 @@ def _horizon_decision_card(sim: dict, active_view: dict) -> dict:
         "horizon": horizon,
         "title": f"{labels.get(horizon, horizon.upper())} Decision",
         "overall_bias": "Range-Bound" if direction == "RANGE" else direction.title(),
-        "active_scenario": "Scenario B" if status.upper().startswith("SCENARIO B")
-        else "Scenario A",
+        "active_scenario": (
+            "Stopped" if _ab_state(status) == "STOPPED" else
+            "Scenario B" if status.upper().startswith("SCENARIO B") else
+            "Scenario A"),
         "window_open_ms": sim.get("window_open_ms"),
         "window_close_ms": sim.get("window_close_ms"),
         "target_price": target,
@@ -1613,13 +1613,39 @@ def active_scenario_view(sim: dict, status: str,
                          higher_tf_context: dict[str, dict] | None = None) -> dict:
     """Return display-only active levels without changing either locked scenario."""
     state = str(status or "").upper()
+    if any(token in state for token in (
+            "DOUBLE FAILURE", "DOUBLE INVALIDATION", "CONTRACT VIOLATION",
+            "STAND ASIDE")):
+        return {
+            "status": state,
+            "direction": "FLAT",
+            "origin": sim.get("origin"),
+            "target": {},
+            "invalidation": {},
+            "trade_zone": {},
+            "path": {},
+            "expected_close": None,
+            "projected_candles": [],
+            "step_breakdown": [],
+            "projected_high": {},
+            "projected_low": {},
+            "projected_close": {},
+            "chart_target_overlay": {},
+            "trajectory": [],
+            "timestamps": [],
+            "higher_tf_bridge": {},
+        }
     if not state.startswith("SCENARIO B"):
         scenario_a = sim.get("scenario_a") or {}
         direction = str(scenario_a.get("direction")
                         or sim.get("directional_regime") or "RANGE").upper()
         scenario_a_close = scenario_a.get("projected_close") or {}
         stored_close = sim.get("projected_close") or {}
-        target_price = scenario_a.get("exact_target_price")
+        target_price = scenario_a.get("primary_target_price")
+        if target_price is None:
+            target_price = scenario_a.get("exact_target_price")
+        if target_price is None:
+            target_price = scenario_a_close.get("price")
         if target_price is None:
             target_price = sim.get("exact_target_price")
         if target_price is None:
@@ -1646,7 +1672,7 @@ def active_scenario_view(sim: dict, status: str,
                 or sim.get("invalidation") or {}),
             "trade_zone": _scenario_a_trade_zone(sim, direction),
             "path": json_safe_copy(sim.get("path_sequence") or {}),
-            "expected_close": scenario_a_close.get("price") or stored_close.get("price"),
+            "expected_close": target_price,
             "projected_candles": candles,
             "step_breakdown": json_safe_copy(
                 scenario_a.get("step_breakdown") or sim.get("step_breakdown") or []),
@@ -1684,18 +1710,15 @@ def active_scenario_view(sim: dict, status: str,
     direction = str(scenario_b.get("direction") or "RANGE").upper()
     target_price = target.get("price")
     zones = scenario_b.get("trade_zone") or scenario_b.get("reversal_zone")
-    if not isinstance(zones, dict) and target_price is not None:
+    if target_price is not None:
         target_price = float(target_price)
         ranges = sim.get("range_95") or sim.get("range_68") or []
         width = abs(float(ranges[-1]) - float(ranges[0])) if len(ranges) >= 2 else 0.0
-        half_width = max(width * 0.08, abs(target_price) * 0.0005)
-        zones = {
-            "low": round(target_price - half_width, 2),
-            "high": round(target_price + half_width, 2),
-            "directive": f"{direction.title()} reversal zone",
-        }
+        invalidation_a = sim.get("invalidation_a") or sim.get("invalidation") or {}
+        zones = _scenario_b_reversal_zone(
+            target_price, direction, invalidation_a, width)
     zones = json_safe_copy(zones or {})
-    expected_close = scenario_b.get("expected_close", sim.get("scenario_b_close"))
+    expected_close = target_price
     origin = sim.get("origin")
     candles, steps = _scenario_b_projection(
         sim, direction, target, float(expected_close) if expected_close is not None else None)
@@ -1775,7 +1798,11 @@ def apply_active_scenario(sim: dict, status: str,
     if preserve_persisted:
         sim.pop("current_price", None)
         sim.pop("live_origin", None)
-    if str(status or "").upper().startswith("SCENARIO B"):
+    state_upper = str(status or "").upper()
+    stopped = any(token in state_upper for token in (
+        "DOUBLE FAILURE", "DOUBLE INVALIDATION", "CONTRACT VIOLATION",
+        "STAND ASIDE"))
+    if state_upper.startswith("SCENARIO B"):
         scenario_a = sim.setdefault("scenario_a", {})
         baseline = sim.setdefault("initial_audit_baseline", {})
         for key in ("projected_high", "projected_low", "projected_close",
@@ -1828,6 +1855,12 @@ def apply_active_scenario(sim: dict, status: str,
              f"anchor remains locked until its scheduled close{bridge_text}."
              if invalidation_price is not None else
              "3. Scenario B invalidation unavailable; anchor remains locked until its scheduled close."),
+        ]
+    elif stopped:
+        sim["three_line_directive"] = [
+            "1. STOPPED · flat; neither locked scenario is active.",
+            "2. No Scenario A or B destination remains active.",
+            "3. Wait for the next scheduled anchor.",
         ]
     else:
         sim["three_line_directive"] = _three_line_directive(sim)
@@ -1902,6 +1935,172 @@ def _set_path_invalidation_status(sim: dict) -> None:
         "closed-market-candle confirmation still governs."
         if crossed else None
     )
+
+
+def _ab_state(status: str | None) -> str | None:
+    value = str(status or "").upper()
+    if value == "ON-TRACK":
+        return "A_ACTIVE"
+    if value == "TARGET HIT":
+        return "A_HIT"
+    if value.startswith("SCENARIO A TARGET HIT"):
+        return "A_HIT"
+    if value.startswith("SCENARIO A") or value.startswith("RECALIBRATED · SCENARIO A"):
+        return "A_ACTIVE"
+    if value.startswith("SCENARIO B TARGET HIT"):
+        return "B_HIT"
+    if value.startswith("SCENARIO B"):
+        return "B_ACTIVE"
+    if any(token in value for token in (
+            "DOUBLE FAILURE", "DOUBLE INVALIDATION", "CONTRACT VIOLATION",
+            "INVALIDATED", "STAND ASIDE", "CLOSED", "GRADED", "SUPERSEDED")):
+        return "STOPPED"
+    return None
+
+
+def validate_ab_contract(
+        payload: dict, *, previous_state: str | None = None,
+        next_state: str | None = None,
+        allow_admin_recovery: bool = False) -> list[str]:
+    """Return explicit violations of the single locked A→B→STOPPED contract."""
+    violations = []
+    contract_version = int(payload.get("ab_contract_version") or 0)
+
+    def add(message: str) -> None:
+        if message not in violations:
+            violations.append(message)
+
+    if contract_version >= 1:
+        origin = _finite(payload.get("origin"))
+        window_open = _finite(payload.get("window_open_ms"))
+        window_close = _finite(payload.get("window_close_ms"))
+        created = _finite(payload.get("created_ms"))
+        version = int(payload.get("version") or 0)
+        admin_recovery = bool(
+            allow_admin_recovery and payload.get("manual_admin_recovery"))
+        baseline = payload.get("initial_audit_baseline") or {}
+        baseline_origin = _finite(baseline.get("origin"))
+        baseline_open = _finite(baseline.get("window_open_ms"))
+        if origin is None or window_open is None or window_close is None:
+            add("origin and active window bounds are required")
+        elif not (window_open <= (created if created is not None else window_open)
+                  < window_close):
+            add("created_ms is outside the active window anchor")
+        if baseline_origin is not None and origin is not None \
+                and not math.isclose(origin, baseline_origin, abs_tol=0.01):
+            add("origin differs from the v0 window-open anchor")
+        if baseline_open is not None and window_open is not None \
+                and not math.isclose(window_open, baseline_open, abs_tol=0.0):
+            add("initial baseline uses a different window-open anchor")
+        if version > 0 and not admin_recovery:
+            add("version > 0 requires explicit manual admin recovery")
+
+        projected_close = _finite(
+            (payload.get("projected_close") or {}).get("price"))
+        primary_target = _finite(payload.get("primary_target_price"))
+        exact_target = _finite(payload.get("exact_target_price"))
+        if projected_close is None or primary_target is None \
+                or not math.isclose(primary_target, projected_close, abs_tol=0.01):
+            add("Scenario A primary_target_price must equal projected_close")
+        if projected_close is None or exact_target is None \
+                or not math.isclose(exact_target, projected_close, abs_tol=0.01):
+            add("Scenario A exact_target_price must equal projected_close")
+        scenario_a = payload.get("scenario_a") or {}
+        scenario_a_target = _finite(scenario_a.get("primary_target_price"))
+        scenario_a_exact = _finite(scenario_a.get("exact_target_price"))
+        scenario_a_close = _finite(
+            (scenario_a.get("projected_close") or {}).get("price"))
+        if scenario_a_target is None or scenario_a_close is None \
+                or not math.isclose(scenario_a_target, scenario_a_close, abs_tol=0.01):
+            add("Scenario A target must equal its projected_close")
+        if scenario_a_target is None or scenario_a_exact is None \
+                or not math.isclose(scenario_a_target, scenario_a_exact, abs_tol=0.01):
+            add("Scenario A exact target must equal its primary target")
+        scenario_b = payload.get("scenario_b_plan") or {}
+        b_target = _finite((scenario_b.get("target") or {}).get("price"))
+        b_primary = _finite(scenario_b.get("primary_target_price"))
+        b_close = _finite(scenario_b.get("expected_close"))
+        if b_target is None or b_primary is None \
+                or not math.isclose(b_primary, b_target, abs_tol=0.01):
+            add("Scenario B primary target must equal its locked target")
+        if b_target is None or b_close is None \
+                or not math.isclose(b_close, b_target, abs_tol=0.01):
+            add("Scenario B expected_close must equal its locked target")
+        root_b_target = _finite((payload.get("scenario_b_target") or {}).get("price"))
+        root_b_close = _finite(payload.get("scenario_b_close"))
+        if root_b_target is not None and b_target is not None \
+                and not math.isclose(root_b_target, b_target, abs_tol=0.01):
+            add("top-level Scenario B target must equal its locked target")
+        if root_b_close is not None and b_target is not None \
+                and not math.isclose(root_b_close, b_target, abs_tol=0.01):
+            add("top-level Scenario B close must equal its locked target")
+
+        invalidation_a = (
+            scenario_a.get("invalidation_a")
+            or payload.get("invalidation_a")
+            or payload.get("invalidation") or {})
+        zones = payload.get("trade_zones") or {}
+        direction = str(
+            scenario_a.get("direction") or payload.get("directional_regime") or ""
+        ).upper()
+        if direction == "BULLISH" and invalidation_a.get("below") is not None:
+            long_zone = zones.get("long_zone") or {}
+            if _finite(long_zone.get("low")) is None \
+                    or float(long_zone["low"]) < float(invalidation_a["below"]):
+                add("bullish Long Zone must sit at/above Invalidation A")
+        if direction == "BEARISH" and invalidation_a.get("above") is not None:
+            short_zone = zones.get("short_zone") or {}
+            if _finite(short_zone.get("high")) is None \
+                    or float(short_zone["high"]) > float(invalidation_a["above"]):
+                add("bearish Short Zone must sit at/below Invalidation A")
+        b_zone = scenario_b.get("trade_zone") or {}
+        b_direction = str(scenario_b.get("direction") or "").upper()
+        if b_direction == "BULLISH" and invalidation_a.get("above") is not None:
+            if _finite(b_zone.get("low")) is None \
+                    or float(b_zone["low"]) < float(invalidation_a["above"]):
+                add("bullish Scenario B zone must sit at/above Invalidation A")
+        if b_direction == "BEARISH" and invalidation_a.get("below") is not None:
+            if _finite(b_zone.get("high")) is None \
+                    or float(b_zone["high"]) > float(invalidation_a["below"]):
+                add("bearish Scenario B zone must sit at/below Invalidation A")
+        candles = scenario_a.get("projected_candles") or payload.get("projected_candles") or []
+        for index, candle in enumerate(candles):
+            close = _finite(candle.get("close"))
+            if close is None:
+                continue
+            if (invalidation_a.get("below") is not None
+                    and close <= float(invalidation_a["below"])):
+                add(f"Scenario A step {index + 1} closes at/below Invalidation A")
+            if (invalidation_a.get("above") is not None
+                    and close >= float(invalidation_a["above"])):
+                add(f"Scenario A step {index + 1} closes at/above Invalidation A")
+
+    if previous_state is not None and next_state is not None:
+        previous = _ab_state(previous_state)
+        following = _ab_state(next_state)
+        allowed = {
+            "A_ACTIVE": {"A_ACTIVE", "A_HIT", "B_ACTIVE", "STOPPED"},
+            "A_HIT": {"A_HIT", "STOPPED"},
+            "B_ACTIVE": {"B_ACTIVE", "B_HIT", "STOPPED"},
+            "B_HIT": {"B_HIT", "STOPPED"},
+            "STOPPED": {"STOPPED"},
+        }
+        if previous is None or following not in allowed.get(previous, set()):
+            add(f"illegal state transition {previous_state!r} → {next_state!r}")
+        if following == "B_ACTIVE":
+            basis = str(payload.get("invalidation_a_breach_basis") or "").lower()
+            if (not payload.get("invalidation_a_breached")
+                    or payload.get("invalidation_a_close_ms") is None
+                    or not ("close" in basis or "closes" in basis)):
+                add("Scenario B requires a confirmed close-based Invalidation A breach")
+        if previous == "B_ACTIVE" and following == "STOPPED" \
+                and "DOUBLE FAILURE" in str(next_state or "").upper():
+            basis = str(payload.get("invalidation_b_breach_basis") or "").lower()
+            if (not payload.get("invalidation_b_breached")
+                    or payload.get("invalidation_b_close_ms") is None
+                    or not ("close" in basis or "closes" in basis)):
+                add("DOUBLE FAILURE requires a confirmed close-based Invalidation B breach")
+    return violations
 
 
 def _sync_horizon_outputs(sim: dict) -> None:
@@ -2071,10 +2270,13 @@ def _sync_aligned_projection(sim: dict) -> None:
             scenario_a[key] = json_safe_copy(sim.get(key))
         scenario_a["expected_close"] = close
         scenario_a["exact_target_price"] = close
+        scenario_a["primary_target_price"] = close
         scenario_a["exact_target_time_ms"] = close_ms
         scenario_a["exact_target_time_pkt"] = sim["exact_target_time_pkt"]
         scenario_a["primary_target"] = json_safe_copy(sim.get("primary_target") or {})
-        scenario_a["secondary_target"] = json_safe_copy(sim.get("secondary_target") or {})
+        scenario_a.pop("secondary_target", None)
+        scenario_a.pop("first_target", None)
+        scenario_a.pop("second_target", None)
     sim["three_line_directive"] = _three_line_directive(sim)
 
 
@@ -2282,6 +2484,9 @@ def _live_forward_overlay(initial: dict, forward: dict, horizon: str,
         "primary_target_price", "primary_target", "secondary_target",
         "path_sequence", "scenario_a", "scenario_b_plan", "scenario_b_target",
         "scenario_b_close", "trade_zones", "reversal_zones", "session_windows",
+        "projected_candles", "step_breakdown", "trajectory", "timestamps",
+        "band68_high", "band68_low", "band95_high", "band95_low",
+        "band997_high", "band997_low", "volatility_schedule",
         "higher_timeframe_bias", "higher_tf_alignment", "higher_tf_drift_scale",
         "htf_clamp_weight", "net_drift", "factor_attribution",
         "active_sigma_band",
@@ -2512,9 +2717,32 @@ def _live_forward_overlay(initial: dict, forward: dict, horizon: str,
     _sync_secondary_target(original)
     for key, value in locked_levels.items():
         original[key] = value
+    locked_close = (locked_levels.get("projected_close") or {}).get("price")
+    if locked_close is not None:
+        projected_close = float(locked_close)
+    original["projected_close"]["price"] = round(projected_close, 2)
+    scenario_b = original.get("scenario_b_plan") or {}
+    b_target = scenario_b.get("target") or {}
+    if b_target.get("price") is not None:
+        b_target["price"] = round(float(b_target["price"]), 2)
+        scenario_b["primary_target_price"] = b_target["price"]
+        scenario_b["expected_close"] = b_target["price"]
+        original["scenario_b_close"] = b_target["price"]
+        original["scenario_b_target"] = json_safe_copy(b_target)
+    _set_path_invalidation_status(original)
+    original["contract_violations"] = validate_ab_contract(original)
+    if original["contract_violations"]:
+        log.warning(
+            "QF %s continuation violates the A/B contract: %s",
+            horizon, "; ".join(original["contract_violations"]))
     original["live_origin"] = round(spot, 2)
     original["live_forward_origin"] = round(forward_origin, 2)
     original["three_line_directive"] = _three_line_directive(original)
+    for candle in original.get("projected_candles") or []:
+        candle_time = int(candle.get("timestamp_ms") or candle.get("end_ms") or 0)
+        if candle_time:
+            candle["time_pkt"] = _pkt_time(
+                candle_time, horizon in ("1w", "1M"))
     return original
 
 
@@ -2605,7 +2833,7 @@ def build_horizon_bundle(m, now_ms: int, daily_plan: dict | None = None,
             sim["path_sequence"] = _path_sequence(
                 sim.get("projected_high") or {}, sim.get("projected_low") or {}, previous,
                 horizon, sim.get("primary_target_side") or sim.get("velocity_side"))
-            sim["primary_target"] = dict(sim["path_sequence"]["first_target"])
+            _sync_primary_target(sim)
             _sync_secondary_target(sim)
         sim["three_line_directive"] = _three_line_directive(sim)
     _reconcile_horizon_bundle(bundle, now_ms, newly_built)
@@ -2626,6 +2854,11 @@ def build_horizon_bundle(m, now_ms: int, daily_plan: dict | None = None,
         apply_active_scenario(
             sim, str(sim.get("plan_status") or sim.get("status") or "SCENARIO A ACTIVE"),
             {})
+        sim["contract_violations"] = validate_ab_contract(sim)
+        if sim["contract_violations"]:
+            log.warning(
+                "QF %s bundle violates the A/B contract: %s",
+                horizon, "; ".join(sim["contract_violations"]))
     return bundle
 
 
@@ -3384,6 +3617,8 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
             "15m" if horizon == "1h" else "1h" if horizon == "4h" else
             "4h" if horizon == "1d" else "1d" if horizon == "1w" else "1w"),
         "created_ms": int(now_ms),
+        "version": 0,
+        "ab_contract_version": 1,
         "continuation": bool(continuation),
         "initial_audit_baseline": {
             "origin": round(origin, 2),
@@ -3582,6 +3817,11 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     _sync_reversal_zones(result)
     _precommit_scenarios(result)
     result["three_line_directive"] = _three_line_directive(result)
+    result["contract_violations"] = validate_ab_contract(result)
+    if result["contract_violations"]:
+        log.warning(
+            "QF %s forecast violates the A/B contract: %s",
+            horizon, "; ".join(result["contract_violations"]))
     return json_safe_copy(result)
 
 
@@ -3599,7 +3839,8 @@ def _level_odds(label: str, price: float, spot: float,
 
 
 def recalibrate_on_double_failure(store, m, row: dict, outcome: dict,
-                                  now_ms: int, daily_plan: dict | None = None) -> dict:
+                                  now_ms: int, daily_plan: dict | None = None,
+                                  *, manual_admin_recovery: bool = False) -> dict:
     """Re-anchor an active short horizon after both committed invalidations fail."""
     horizon = str(row.get("horizon") or "")
     if horizon not in HORIZONS:
@@ -3637,6 +3878,15 @@ def recalibrate_on_double_failure(store, m, row: dict, outcome: dict,
             "recalibration_count": recalibration_count,
             "max_recalibrations": max_recalibrations,
         }
+    if not manual_admin_recovery:
+        return {
+            "state": "STAND ASIDE",
+            "recalibration_count": recalibration_count,
+            "max_recalibrations": max_recalibrations,
+            "reason": "automatic re-anchoring is disabled; use explicit admin recovery",
+        }
+    from core.framework_lock import require_unlocked
+    require_unlocked("Manual double-failure horizon recovery")
 
     actual_high = _finite(outcome.get("actual_high"))
     actual_low = _finite(outcome.get("actual_low"))
@@ -3750,6 +4000,7 @@ def recalibrate_on_double_failure(store, m, row: dict, outcome: dict,
         "window_open_ms": opened,
         "window_close_ms": closed,
         "version": int(row.get("version") or 0) + 1,
+        "manual_admin_recovery": True,
         "plan_status": "RECALIBRATED · SCENARIO A ACTIVE",
         "recalibration_failure_classification": failure_classification,
         "recalibration_signal": recalibration_signal,
@@ -3766,6 +4017,11 @@ def recalibrate_on_double_failure(store, m, row: dict, outcome: dict,
             "recent_perp_taker_delta": recent_taker_delta,
         },
     })
+    violations = validate_ab_contract(
+        replacement, allow_admin_recovery=True)
+    if violations:
+        raise RuntimeError(
+            f"Refusing manual double-failure recovery: {'; '.join(violations)}")
     return {
         "state": "RECALIBRATED",
         "payload": replacement,

@@ -776,7 +776,7 @@ def test_scenario_b_target_hit_propagates_status_outcome_and_display(app, monkey
     assert all(sim["outcome"] == outcome for sim in rendered)
     assert all(sim["active_scenario_view"]["direction"] == "BULLISH" for sim in rendered)
     assert all(sim["active_scenario_view"]["target"]["price"] == 50_100.0 for sim in rendered)
-    assert all(sim["active_scenario_view"]["expected_close"] == 49_850.0 for sim in rendered)
+    assert all(sim["active_scenario_view"]["expected_close"] == 50_100.0 for sim in rendered)
     assert all(sim["active_scenario_view"]["invalidation"] == {"below": 46_500.0} for sim in rendered)
     assert all(sim["decision_card"]["overall_bias"] == "Bullish" for sim in rendered)
     assert captured_contexts, "Expected apply_active_scenario to run for Scenario B"

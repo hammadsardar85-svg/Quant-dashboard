@@ -3185,6 +3185,9 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
     )
     scenario_b_hit = scenario_state_upper == "SCENARIO B TARGET HIT"
     scenario_b_active = scenario_state_upper.startswith("SCENARIO B")
+    scenario_stopped = any(token in scenario_state_upper for token in (
+        "DOUBLE FAILURE", "DOUBLE INVALIDATION", "CONTRACT VIOLATION",
+        "STAND ASIDE"))
     active_view = sim.get("active_scenario_view") or {}
     summary_sim = sim
     if scenario_b_active and not active_view:
@@ -3199,11 +3202,11 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
         active_view = summary_sim.get("active_scenario_view") or {}
     display_view = active_view or {}
     hi = display_view.get("projected_high") or (
-        {} if scenario_b_active else sim.get("projected_high") or {})
+        {} if scenario_b_active or scenario_stopped else sim.get("projected_high") or {})
     lo = display_view.get("projected_low") or (
-        {} if scenario_b_active else sim.get("projected_low") or {})
+        {} if scenario_b_active or scenario_stopped else sim.get("projected_low") or {})
     inv = display_view.get("invalidation") or (
-        {} if scenario_b_active else sim.get("invalidation") or {})
+        {} if scenario_b_active or scenario_stopped else sim.get("invalidation") or {})
     regime = str(sim.get("directional_regime") or "neutral").upper()
     if scenario_b_active:
         regime = str(active_view.get("direction") or "RANGE").upper()
@@ -3221,16 +3224,23 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
         structure_label = f"{structure_label} · TARGET HIT"
     tone = "up" if "BULLISH" in structure_label else "down" if "BEARISH" in structure_label else "neutral"
     inv_text = " / ".join(f"{side} {money(value)}" for side, value in inv.items()) or "—"
-    liquidity_magnet = sim.get("primary_liq_magnet")
-    magnet_fallback = liquidity_magnet is None
-    if magnet_fallback:
-        wall_key = "dealer_put_wall" if regime == "BEARISH" else (
-            "dealer_call_wall" if regime == "BULLISH" else None)
-        liquidity_magnet = sim.get(wall_key) if wall_key else None
+    reference_options_levels = [
+        f"{label} {money(sim[key])}"
+        for label, key in (
+            ("Put wall", "dealer_put_wall"),
+            ("Call wall", "dealer_call_wall"),
+        )
+        if sim.get(key) is not None
+    ]
     correlation = str(sim.get("cross_horizon_correlation") or sim.get("higher_tf_alignment")
                       or "Higher-horizon context unavailable")
     directive = summary_sim.get("three_line_directive") or []
-    display_close = display_view.get("projected_close") or sim.get("projected_close") or {}
+    if scenario_stopped:
+        directive = [
+            "1. STOPPED · flat; neither locked scenario is active.",
+            "2. No Scenario A or B destination remains active.",
+            "3. Wait for the next scheduled anchor.",
+        ]
 
     def math_value(key: str) -> str:
         value = sim.get(key)
@@ -3328,8 +3338,9 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
                 + _kv("Whole-horizon invalidation", inv_text, "down")
             )
             + "</div>"
-            + f"<p class='muted'>Primary liquidity magnet{(' (dealer wall fallback)' if magnet_fallback and liquidity_magnet is not None else '')}: "
-            f"{money(liquidity_magnet)}</p>")
+            + (f"<p class='muted'>Reference options levels: "
+               f"{html.escape(' · '.join(reference_options_levels))}</p>"
+               if reference_options_levels else ""))
     body += ("<div class='ti-grid3' style='grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));"
              "min-width:0;width:100%;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;'>"
              + _kv("Velocity tail Eᵥ", math_value("velocity_expansion_factor"))
@@ -3338,20 +3349,6 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
              + _kv("Velocity elasticity κ", math_value("velocity_elasticity"))
              + _kv("Alignment score", math_value("align_score"))
              + "</div>")
-    sequence = {} if scenario_b_active else sim.get("path_sequence") or {}
-    first, second = sequence.get("first_target") or {}, sequence.get("second_target") or {}
-    single_destination = sim.get("horizon") in ("1h", "4h", "1d", "1w")
-    if first and second and not single_destination:
-        first_time = first.get("time_pkt") or (
-            at_label(int(first["t_ms"])) if first.get("t_ms") else "—")
-        second_time = second.get("time_pkt") or (
-            at_label(int(second["t_ms"])) if second.get("t_ms") else "—")
-        close_price = display_close.get(
-            "price", sequence.get("final_close"))
-        body += (f"<p class='ti-wire-line'><strong>Expected sequence:</strong> "
-                 f"1st: Hit {money(first.get('price'))} at {html.escape(first_time)} "
-                 f"→ 2nd: Move to {money(second.get('price'))} at {html.escape(second_time)} "
-                 f"→ Close ~{money(close_price)}</p>")
     scenario_a = sim.get("scenario_a") or {}
     scenario_b = sim.get("scenario_b_plan") or {}
     scenario_b_target = _scenario_b_target(sim)
@@ -3360,45 +3357,27 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
         return " / ".join(
             f"{side} {money(value)}" for side, value in levels.items()) or "—"
 
-    if scenario_a:
-        a_first = scenario_a.get("first_target") or {}
-        a_second = scenario_a.get("second_target") or {}
+    if scenario_a and not scenario_b_active and not scenario_stopped:
         scenario_callout = html.escape(_qf_scenario_callout(sim, scenario_a))
         path_warning = str(scenario_a.get("path_invalidation_warning") or "")
         path_warning_text = (
             f" · WARNING: {html.escape(path_warning)}" if path_warning else "")
-        a_first_time = a_first.get("time_pkt") or (
-            at_label(a_first.get("t_ms"), include_date) if a_first.get("t_ms") else "—")
-        a_second_time = a_second.get("time_pkt") or (
-            at_label(a_second.get("t_ms"), include_date) if a_second.get("t_ms") else "—")
         a_cls = "ti-wire-line up" if scenario_a_hit else "ti-wire-line"
         a_lbl = (
             "Scenario A · Locked at anchor · TARGET HIT"
             if scenario_a_hit else "Scenario A · Locked at anchor"
         )
-        if single_destination:
-            body += (
-                f"<div class='{a_cls}'><strong>{a_lbl}</strong>"
-                f"<p>Origin {money(sim.get('origin'))} · "
-                f"{scenario_callout} · "
-                f"Exact destination {money(scenario_a.get('exact_target_price', sim.get('exact_target_price')))} "
-                f"at {html.escape(str(scenario_a.get('exact_target_time_pkt') or sim.get('exact_target_time_pkt') or '—'))} · "
-                f"Expected close {money(scenario_a.get('expected_close'))}</p>"
-                f"<p>Invalidation: {html.escape(levels_text(scenario_a.get('invalidation') or scenario_a.get('invalidation_a') or {}))}"
-                f"{path_warning_text}</p>"
-                "</div>")
-        else:
-            body += (
-                f"<div class='{a_cls}'><strong>{a_lbl}</strong>"
-                f"<p>Origin {money(sim.get('origin'))} · "
-                f"{scenario_callout} · "
-                f"Target 1 {money(a_first.get('price'))} at {html.escape(str(a_first_time))} · "
-                f"Target 2 {money(a_second.get('price'))} at {html.escape(str(a_second_time))} · "
-                f"Expected close {money(scenario_a.get('expected_close'))}</p>"
-                f"<p>Invalidation A: {html.escape(levels_text(scenario_a.get('invalidation_a') or {}))}"
-                f"{path_warning_text}</p>"
-                "</div>")
-    if scenario_b or scenario_b_active:
+        body += (
+            f"<div class='{a_cls}'><strong>{a_lbl}</strong>"
+            f"<p>Origin {money(sim.get('origin'))} · "
+            f"{scenario_callout} · "
+            f"Locked destination {money(scenario_a.get('primary_target_price', sim.get('primary_target_price')))} "
+            f"at {html.escape(str(scenario_a.get('exact_target_time_pkt') or sim.get('exact_target_time_pkt') or '—'))} · "
+            f"Expected close {money(scenario_a.get('expected_close'))}</p>"
+            f"<p>Invalidation A: {html.escape(levels_text(scenario_a.get('invalidation_a') or scenario_a.get('invalidation') or {}))}"
+            f"{path_warning_text}</p>"
+            "</div>")
+    if not scenario_stopped and (scenario_b or scenario_b_active):
         trigger = (scenario_b.get("trigger") or {}).get("levels") or {}
         active_zone = active_view.get("trade_zone") or {}
         bridge = active_view.get("higher_tf_bridge") or {}
@@ -3450,10 +3429,10 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
                 f"{html.escape(levels_text(scenario_b.get('invalidation_b') or {}))}</p>"
                 "</div>")
     status_text = html.escape(scenario_state)
-    if "DOUBLE INVALIDATION" in scenario_state.upper():
+    if scenario_stopped:
         body += (
             "<div class='ti-wire-line down' role='alert'><strong>DRAWING BOARD / STAND-DOWN</strong>"
-            "<p>Both locked scenarios failed. No new directional call until the next scheduled anchor.</p>"
+            "<p>No locked scenario remains active. Stay flat until the next scheduled anchor.</p>"
             f"<p>State: {status_text}</p></div>")
     elif scenario_a or scenario_b:
         body += f"<p class='muted'><strong>Double-Failure Status:</strong> {status_text}</p>"

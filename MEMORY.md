@@ -255,3 +255,51 @@
   must not be mutated.
 - This checkpoint is included in the single fix commit; its final SHA is
   reported in the task response rather than self-recorded here.
+
+## 2026-12-19 Strict A → B → STOPPED Contract
+
+- Unified both Scenario A and Scenario B around one locked destination:
+  Scenario A `primary_target_price == projected_close == exact_target_price`;
+  Scenario B `primary_target_price == target.price == expected_close`.
+  Swing highs/lows remain range references, not competing targets. The old
+  directional endpoint substitution in `_sync_primary_target` caused the
+  bull/bear target-close gaps.
+- Same deterministic fixture before/after:
+  - Before: 1h target `$111,562.45` vs close `$111,849.92` (−`$287.47`);
+    4h `$112,867.29` vs `$113,442.88` (−`$575.59`);
+    1d had no gap; 1w `$109,095.33` vs `$112,995.36` (−`$3,900.03`);
+    1M `$122,747.66` vs `$119,002.00` (+`$3,745.66`).
+  - After: A and B target-close gaps are `$0.00` for all five horizons; each
+    builder payload has an empty `contract_violations` list.
+- Added `validate_ab_contract`: require a valid active window and v0 anchor;
+  forbid version > 0 except explicit unlocked admin recovery; enforce A target,
+  exact target, and projected close equality; enforce B target and expected
+  close equality (including top-level mirrors); reject Scenario A candle closes
+  beyond Invalidation A; enforce Long/Short and B reversal-zone sides relative
+  to invalidation; and validate legal one-way A→B→stopped transitions. B
+  activation and DOUBLE FAILURE require close-confirmed A and B invalidations.
+  Violations are warning-logged and surfaced on the payload/outcome.
+- Scenario A target success is terminal; Scenario B views no longer expose A
+  targets; DOUBLE FAILURE / contract failure renders flat with neither target
+  active. Reversal zones are bounded to their invalidation side. Removed A's
+  competing continuation target; options walls are labeled as reference levels.
+- Automatic version sources: `ensure_horizon_plan` previously incremented the
+  max version when an existing current-window row was unavailable; it now
+  returns that row and requires admin recovery. The automatic double-failure
+  replacement path now stops flat, and the remaining recovery helper requires
+  an explicit admin flag plus verified unlock. `recalibrate_horizon_anchors_once`
+  remains the explicit forced admin route. The live Turso v1–v6 rows were not
+  available here, so their historical provenance is unverified.
+- Guardrails unchanged: `qf_policy.py` audit-only; GARCH(1,1), Deribit IV
+  `iv_weight=0.35`, 3,000 deterministic MC paths, independent horizons,
+  invalidation math, UI table layout, and clock were not changed.
+- Validation: requested suite **257 passed**; `git diff --check` clean;
+  `verify_framework_lock()` passed. Framework lock:
+  `core/qf_horizons.py`
+  `d07858ea30da71cdd9fcc88a6d6914b94fc0025cc3b5b5865a2c7944f875bc06`;
+  `core/quant_forecast.py`
+  `07ad08a2f85a50fcaeceaada0db0c25da7ac1c690e918c1892519bf33a06f222`;
+  combined SHA `6e661016c692fd5d84dab5844b42bdfdc20de046413a59ec741198c0c37a9eba`.
+- Turso reminder: when authorized credentials are available, rerun only the
+  active `1w` and `1M` forecasts; do not rewrite historical calibration rows
+  or touch the other three horizons.

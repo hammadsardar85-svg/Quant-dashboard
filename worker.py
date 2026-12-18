@@ -66,6 +66,8 @@ def one_pass(store: Store, now_ms: int | None = None, market=None) -> pipeline.P
     from core import qf_horizons
     m = qf_horizons.sanitize_spot_tick(m, now)
     if not m.spot.available:
+        log.warning("QF horizon plans skipped: no usable market price from %s (%s).",
+                    m.spot.source, m.spot.error or "provider returned no price")
         r = pipeline.PassResult()
         r.problems.append(f"no price from {m.spot.source}: {m.spot.error}")
         return r

@@ -20,6 +20,7 @@ from core.qf_audit_team import (
     VELOCITY_ELASTICITY_MIN,
     clamp_calibration,
 )
+from core import qf_policy
 from core.qf_policy import calibration_writes_enabled
 
 log = logging.getLogger(__name__)
@@ -1018,12 +1019,30 @@ def get_calibrated_sigma_multiplier(store, horizon: str) -> dict[str, Any]:
     }
 
 
+def get_horizon_build_calibration(store, horizon: str) -> dict[str, Any]:
+    """Return neutral model inputs while calibration remains audit-only."""
+    if (not qf_policy.AUTO_CALIBRATION_ENABLED
+            and qf_policy.RECTIFICATION_APPLY_MODE == "audit_only"):
+        from core.qf_horizons import FACTOR_WEIGHTS
+
+        return {
+            "sigma_multiplier": 1.0,
+            "drift_bias_adjustment": 0.0,
+            "samples": 0,
+            "velocity_elasticity": 1.0,
+            "factor_weight_multipliers": {
+                name: 1.0 for name in FACTOR_WEIGHTS
+            },
+        }
+    return get_calibrated_sigma_multiplier(store, horizon)
+
+
 def effective_sigma_calibration(store, horizon: str, market, now_ms: int,
                                 expected_range: float) -> dict[str, float]:
     """Blend closed-window sigma learning with the current window's range innovation."""
     from core import qf_horizons
 
-    history = get_calibrated_sigma_multiplier(store, horizon)
+    history = get_horizon_build_calibration(store, horizon)
     window_open, window_close = qf_horizons.window_bounds(horizon, now_ms)
     fraction_elapsed = max(
         0.0, min(1.0, (int(now_ms) - window_open) / max(window_close - window_open, 1)))
@@ -1073,16 +1092,20 @@ def effective_sigma_calibration(store, horizon: str, market, now_ms: int,
         * math.exp(0.35 * math.log(
             max(1.0, rho_live) if fraction_elapsed >= 0.05 else 1.0)),
         SIGMA_MIN, SIGMA_MAX)
+    audit_only = (
+        not qf_policy.AUTO_CALIBRATION_ENABLED
+        and qf_policy.RECTIFICATION_APPLY_MODE == "audit_only"
+    )
     return {
-        "sigma_multiplier": history["sigma_multiplier"],
-        "effective_drift_bias_adjustment": effective_drift_bias,
-        "effective_sigma_mult": effective,
+        "sigma_multiplier": 1.0 if audit_only else history["sigma_multiplier"],
+        "effective_drift_bias_adjustment": 0.0 if audit_only else effective_drift_bias,
+        "effective_sigma_mult": 1.0 if audit_only else effective,
         "rho_live": rho_live,
         "z_follow_through": follow_through_z,
         "follow_through_discount": follow_through_discount,
         "realized_range_so_far": realized_range,
         "expected_range_elapsed": expected_elapsed,
-        "velocity_elasticity": history["velocity_elasticity"],
+        "velocity_elasticity": 1.0 if audit_only else history["velocity_elasticity"],
     }
 
 
@@ -1265,7 +1288,18 @@ def ensure_horizon_plan(store, m, horizon: str, now_ms: int,
             if previous_available:
                 return previous
     if not open_ms <= int(now_ms) < close_ms:
+        log.warning(
+            "QF %s plan not inserted: now_ms=%d is outside current window [%d, %d).",
+            horizon, int(now_ms), open_ms, close_ms)
         return previous
+    if not qf_horizons.has_perp_market_data(m):
+        snapshot = getattr(m, "spot", None)
+        log.warning(
+            "QF %s plan not inserted: unavailable Gate.io BTC_USDT perpetual data "
+            "(available=%s, source=%s, symbol=%s).",
+            horizon, getattr(snapshot, "available", False),
+            getattr(snapshot, "source", None), getattr(snapshot, "symbol", None))
+        return None
     if prebuilt_payload is None:
         existing_horizons = {}
         if previous is not None:
@@ -1279,6 +1313,10 @@ def ensure_horizon_plan(store, m, horizon: str, now_ms: int,
         ).get(horizon)
     payload = prebuilt_payload or {}
     if not payload.get("available"):
+        reason = payload.get("reason") if isinstance(payload, dict) else None
+        log.warning(
+            "QF %s plan not inserted: forecast unavailable (%s).",
+            horizon, reason or "builder returned no available payload")
         return None
     payload = qf_horizons.json_safe_copy(payload)
     payload["window_open_ms"], payload["window_close_ms"] = open_ms, close_ms
@@ -1292,9 +1330,12 @@ def ensure_horizon_plan(store, m, horizon: str, now_ms: int,
         ) + 1
     frames = getattr(getattr(m, "spot", None), "frames", {}) or {}
     base_candle = qf_horizons.HORIZONS[horizon].base_candle
-    if _horizon_plan_issue(payload, open_ms, frames, base_candle) is not None:
+    issue = _horizon_plan_issue(payload, open_ms, frames, base_candle)
+    if issue is not None:
+        log.warning("QF %s plan not inserted: %s.", horizon, issue)
         return None
     if store is None:
+        log.warning("QF %s plan not persisted: no persistent store is available.", horizon)
         return {"horizon": horizon, "window_open_ms": open_ms, "window_close_ms": close_ms,
                 "version": version, "status": "SCENARIO A ACTIVE", "payload": payload}
     inserted = store.put_qf_horizon_plan(
@@ -1860,6 +1901,12 @@ def persist_and_grade(store, m, now_ms: int, daily_plan: dict | None = None) -> 
     persisted = []
     from core import qf_horizons
     if not qf_horizons.has_perp_market_data(m):
+        snapshot = getattr(m, "spot", None)
+        log.warning(
+            "QF horizon plans skipped: unavailable Gate.io BTC_USDT perpetual data "
+            "(available=%s, source=%s, symbol=%s).",
+            getattr(snapshot, "available", False),
+            getattr(snapshot, "source", None), getattr(snapshot, "symbol", None))
         return {
             "persisted": persisted,
             "graded": [],

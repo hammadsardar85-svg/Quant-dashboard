@@ -2822,9 +2822,9 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         }
     from core.qf_selfaudit import (
         effective_sigma_calibration,
-        get_calibrated_sigma_multiplier,
+        get_horizon_build_calibration,
     )
-    calibration = get_calibrated_sigma_multiplier(store, horizon)
+    calibration = get_horizon_build_calibration(store, horizon)
     calibration_multiplier = float(calibration["sigma_multiplier"])
     velocity_elasticity = float(calibration.get("velocity_elasticity") or 0.65)
     drift_bias_adjustment = float(calibration["drift_bias_adjustment"])

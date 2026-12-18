@@ -462,7 +462,7 @@ def test_quant_forecast_horizon_switch_keeps_the_top_level_screen(app):
         assert not at.exception, [e.value for e in at.exception]
         assert at.radio(key="screen").value == "qf"
         assert at.button_group(key="qf_horizon").value == horizon
-    assert any("No current" in item.value and "forecast levels" in item.value
+    assert any("Missing anchored plan — waiting for worker" in item.value
                for item in at.warning)
 
 
@@ -472,7 +472,7 @@ def test_missing_quant_forecast_row_renders_notice_and_downstream_content(app, m
     at = visit(app, "qf")
 
     assert not at.exception, [e.value for e in at.exception]
-    assert any("No current" in item.value and "forecast levels" in item.value
+    assert any("Missing anchored plan — waiting for worker" in item.value
                for item in at.warning)
     assert any("The ledger persists in SQLite" in item.value for item in at.caption)
 
@@ -521,11 +521,13 @@ def test_qf_does_not_render_a_stale_window_without_live_market_data(app, monkeyp
 
     assert not at.exception, [error.value for error in at.exception]
     assert not calls
-    assert any("No current 1d forecast levels" in item.value for item in at.warning)
+    assert any(
+        "1d: Missing anchored plan — waiting for worker" in item.value
+        for item in at.warning)
     assert not any("latest stored 1d plan" in item.value for item in at.info)
 
 
-def test_qf_refreshes_stale_plan_into_a_live_bundle(app, monkeypatch):
+def test_qf_does_not_build_a_live_bundle_when_a_current_plan_is_missing(app, monkeypatch):
     from core import qf_horizons
 
     now_ms = int(time.time() * 1000)
@@ -538,37 +540,32 @@ def test_qf_refreshes_stale_plan_into_a_live_bundle(app, monkeypatch):
         "status": "CLOSED",
         "payload": {"available": True, "horizon": "1d", "exact_target_price": 80_000.0},
     }
-    calls = []
-
-    def build_live(_market, current_ms, existing_horizons=None, store=None):
-        calls.append((current_ms, existing_horizons))
-        return {
-            horizon: {
-                "available": False,
-                "horizon": horizon,
-                "window_open_ms": qf_horizons.window_bounds(horizon, current_ms)[0],
-                "window_close_ms": qf_horizons.window_bounds(horizon, current_ms)[1],
-            }
-            for horizon in ("1h", "4h", "1d", "1w", "1M")
-        }
+    weekly_open, weekly_close = qf_horizons.window_bounds("1w", now_ms)
+    weekly_row = {
+        "id": 34,
+        "horizon": "1w",
+        "window_open_ms": weekly_open,
+        "window_close_ms": weekly_close,
+        "status": "SCENARIO A ACTIVE",
+        "payload": {"available": True, "horizon": "1w", "origin": 80_000.0},
+    }
 
     monkeypatch.setattr(
         Store, "qf_horizon_plans",
-        lambda _store, horizon=None, limit=100: [stale_row] if horizon == "1d" else [],
+        lambda _store, horizon=None, limit=100: (
+            [stale_row] if horizon == "1d" else [weekly_row] if horizon == "1w" else []),
     )
     monkeypatch.setattr(qf_horizons, "has_perp_market_data", lambda _market: True)
-    monkeypatch.setattr(qf_horizons, "build_horizon_bundle", build_live)
     monkeypatch.setattr(
-        qf_horizons, "align_live_horizon_bundle", lambda bundle, _now_ms: bundle)
+        qf_horizons, "build_horizon_bundle",
+        lambda *_args, **_kwargs: pytest.fail("the browser must not build missing plans"))
 
     at = visit(app, "qf")
 
     assert not at.exception, [error.value for error in at.exception]
-    assert len(calls) == 1
-    refreshed_at, existing_horizons = calls[0]
-    assert refreshed_at > window_close
-    assert "1d" not in existing_horizons
-    assert any("No current 1d forecast levels" in item.value for item in at.warning)
+    assert any(
+        "1d: Missing anchored plan — waiting for worker" in item.value
+        for item in at.warning)
 
 
 def test_incomplete_1h_projection_does_not_hide_stored_levels(app, monkeypatch):

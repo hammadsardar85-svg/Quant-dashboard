@@ -177,6 +177,40 @@ def test_reset_qf_calibration_state_preserves_frozen_values():
     store.close()
 
 
+def test_audit_only_horizon_build_uses_neutral_calibration_without_mutating_state():
+    from core import qf_selfaudit
+    from core.store import Store
+
+    store = Store(":memory:")
+    frozen_state = {
+        "factor_multipliers": {"Momentum": 1.4, "Taker Delta": 0.6},
+        "sigma_multiplier": 1.15,
+        "drift_bias_adjustment": -0.15,
+        "velocity_elasticity": 0.9842,
+    }
+    store.put_qf_calibration_state(
+        "1h", frozen_state["factor_multipliers"], frozen_state["sigma_multiplier"],
+        frozen_state["drift_bias_adjustment"], 1, "frozen fixture",
+        velocity_elasticity=frozen_state["velocity_elasticity"])
+    before = store.qf_calibration_state("1h")
+
+    calibration = qf_selfaudit.get_horizon_build_calibration(store, "1h")
+    sim = qf_horizons.build_horizon(
+        "1h", _market(), 1_700_100_000_000, store=store)
+
+    assert calibration["sigma_multiplier"] == 1.0
+    assert calibration["drift_bias_adjustment"] == 0.0
+    assert calibration["velocity_elasticity"] == 1.0
+    assert set(calibration["factor_weight_multipliers"].values()) == {1.0}
+    assert sim["historical_sigma_multiplier"] == 1.0
+    assert sim["effective_sigma_mult"] == 1.0
+    assert sim["drift_bias_adjustment"] == 0.0
+    assert sim["velocity_elasticity"] == 1.0
+    assert set(sim["factor_attribution"]["weight_multipliers"].values()) == {1.0}
+    assert store.qf_calibration_state("1h") == before
+    store.close()
+
+
 def test_load_daily_plan_window_hydrates_active_plan_for_current_utc_day():
     from core import quant_forecast
     from core.store import Store
@@ -1750,7 +1784,7 @@ def test_velocity_tail_scaling_and_directional_targets_are_smooth(monkeypatch):
         results["DOWN"][0]["projected_low"]["price"]
 
 
-def test_live_range_innovation_waits_for_five_percent_of_window():
+def test_audit_only_range_innovation_is_diagnostic_and_does_not_scale_sigma():
     from core.qf_selfaudit import effective_sigma_calibration
     from core.store import Store
 
@@ -1777,11 +1811,11 @@ def test_live_range_innovation_waits_for_five_percent_of_window():
     market.spot.last = 150.0
     expanded = effective_sigma_calibration(store, "4h", market, opened + HOUR, 100.0)
     assert expanded["rho_live"] > calm["rho_live"]
-    assert expanded["effective_sigma_mult"] > calm["effective_sigma_mult"]
+    assert calm["effective_sigma_mult"] == expanded["effective_sigma_mult"] == 1.0
     store.close()
 
 
-def test_live_follow_through_discounts_prior_directional_bias_penalty():
+def test_audit_only_follow_through_is_diagnostic_without_applying_calibration():
     from core.qf_selfaudit import effective_sigma_calibration
     from core.store import Store
 
@@ -1798,10 +1832,10 @@ def test_live_follow_through_discounts_prior_directional_bias_penalty():
     market.spot.last = 80.0
     calibration = effective_sigma_calibration(
         store, "4h", market, opened + HOUR, expected_range=20.0)
-    assert calibration["z_follow_through"] > 0.0
-    assert calibration["follow_through_discount"] < 1.0
-    assert -0.2 < calibration["effective_drift_bias_adjustment"] < 0.0
-    assert calibration["effective_sigma_mult"] > 0.85
+    assert calibration["z_follow_through"] == 0.0
+    assert calibration["follow_through_discount"] == 1.0
+    assert calibration["effective_drift_bias_adjustment"] == 0.0
+    assert calibration["effective_sigma_mult"] == 1.0
     store.close()
 
 
@@ -4105,7 +4139,7 @@ def test_high_and_low_tolerance_rejects_overshoots_on_both_sides():
     assert outcome["low_hit"] is False
 
 
-def test_horizon_plan_with_degenerate_range_is_not_stored():
+def test_horizon_plan_rejections_are_logged_with_the_exact_reason(caplog):
     from core import qf_selfaudit
     from core.store import Store
 
@@ -4122,18 +4156,43 @@ def test_horizon_plan_with_degenerate_range_is_not_stored():
     }
     store = Store(":memory:")
 
-    row = qf_selfaudit.ensure_horizon_plan(
-        store, market, "4h", now, prebuilt_payload=payload)
+    with caplog.at_level("WARNING", logger="core.qf_selfaudit"):
+        row = qf_selfaudit.ensure_horizon_plan(
+            store, market, "4h", now, prebuilt_payload=payload)
 
     assert row is None
     assert store.qf_horizon_plan("4h", opened) is None
+    assert "projected range below 0.1% of origin" in caplog.text
     shifted_origin = {
         **payload, "origin": 103.0,
         "projected_high": {"price": 110.0}, "projected_low": {"price": 90.0},
     }
-    assert qf_selfaudit.ensure_horizon_plan(
-        store, market, "4h", now, prebuilt_payload=shifted_origin) is None
+    with caplog.at_level("WARNING", logger="core.qf_selfaudit"):
+        assert qf_selfaudit.ensure_horizon_plan(
+            store, market, "4h", now, prebuilt_payload=shifted_origin) is None
+    assert "origin differs from window-open candle by more than 2%" in caplog.text
     assert store.qf_horizon_plan("4h", opened) is None
+    store.close()
+
+
+def test_horizon_plan_with_unavailable_perp_is_logged_and_not_stored(caplog):
+    from core import qf_selfaudit
+    from core.store import Store
+
+    market = _market()
+    market.spot.source = "kraken"
+    now = 1_700_100_000_000
+    opened, _ = qf_horizons.window_bounds("4h", now)
+    store = Store(":memory:")
+
+    with caplog.at_level("WARNING", logger="core.qf_selfaudit"):
+        row = qf_selfaudit.ensure_horizon_plan(
+            store, market, "4h", now,
+            prebuilt_payload={"available": True, "origin": 100.0})
+
+    assert row is None
+    assert store.qf_horizon_plan("4h", opened) is None
+    assert "unavailable Gate.io BTC_USDT perpetual data" in caplog.text
     store.close()
 
 
@@ -4567,7 +4626,7 @@ def test_audit_team_rectifies_factor_sigma_and_drift_after_miss(monkeypatch):
     monkeypatch.setattr(qf_horizons, "_factor_scores", capture_factor_weights)
     next_anchor = qf_horizons.build_horizon("4h", m, closed + 1, store=store)
     assert next_anchor["factor_attribution"]["factors"]["Momentum"]["weight_multiplier"] == 1.0
-    assert captured_multipliers == {}
+    assert set(captured_multipliers.values()) == {1.0}
     store.close()
 
 
@@ -4949,7 +5008,7 @@ def test_active_horizon_ignores_parent_context_and_keeps_raw_score_unclamped():
     store.close()
 
 
-def test_horizon_bundle_uses_calibration_and_pkt_projected_closes():
+def test_horizon_bundle_uses_neutral_calibration_and_pkt_projected_closes():
     from core.qf_selfaudit import get_calibrated_sigma_multiplier
     from core.store import Store
 
@@ -4967,10 +5026,11 @@ def test_horizon_bundle_uses_calibration_and_pkt_projected_closes():
 
     assert set(bundle) == {"1h", "4h", "1d", "1w", "1M"}
     for horizon, sim in bundle.items():
-        assert sim["historical_sigma_multiplier"] == get_calibrated_sigma_multiplier(
-            store, horizon)["sigma_multiplier"]
-        assert sim["historical_sigma_multiplier"] == 1.0542
+        assert get_calibrated_sigma_multiplier(store, horizon)["sigma_multiplier"] == 1.0542
+        assert sim["historical_sigma_multiplier"] == 1.0
         assert sim["sigma_calibration_multiplier"] == sim["effective_sigma_mult"]
+        assert sim["effective_sigma_mult"] == 1.0
+        assert sim["velocity_elasticity"] == 1.0
         assert sim["projected_close"]["price"] == sim["projected_candles"][-1]["close"]
         assert sim["projected_close"]["price"] > sim["projected_low"]["price"]
         assert sim["projected_close"]["price"] < sim["projected_high"]["price"]

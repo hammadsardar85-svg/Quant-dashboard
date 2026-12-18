@@ -1457,8 +1457,8 @@ if screen == "qf":
     from ui.charts import render_qf_horizon_chart, render_qf_projected_candles_chart
     panels.render(panels.engine_hero_html(
         9, "Quant Forecast",
-        "Worker-locked multi-horizon forecasts. Stale windows are refreshed in-memory when live market "
-        "data is available; stored plan anchors are not rewritten."))
+        "Worker-locked multi-horizon forecasts. Only persisted active plans are displayed; "
+        "missing current windows wait for the worker."))
     _qf_store_sync_failed = False
     try:
         # Bypass the general dashboard sync throttle so worker writes are visible on this view's rerun.
@@ -1479,7 +1479,7 @@ if screen == "qf":
     }[_qf_horizon_label]
 
     _qf_horizon_rows = {}
-    _qf_stale_horizons = []
+    _qf_missing_horizons = []
     _qf_query_errors = []
     _qf_turso_secrets = _turso_secrets()
     if store.backend != "turso":
@@ -1502,19 +1502,20 @@ if screen == "qf":
             _existing_rows = store.qf_horizon_plans(horizon=_existing_horizon, limit=100)
         except Exception as e:  # noqa: BLE001 - report the failed read and keep the other horizons usable
             _qf_query_errors.append(f"{_existing_horizon}: {type(e).__name__}: {e}")
+            _qf_missing_horizons.append(_existing_horizon)
             continue
         _existing_row = panels.select_active_horizon_plan(
             _existing_rows, _existing_horizon, _existing_open, now_ms=now_ms)
-        if _existing_row is not None:
-            if (int(_existing_row.get("window_open_ms") or 0) == _existing_open
-                    and int(_existing_row.get("window_open_ms") or 0) <= now_ms
-                    < int(_existing_row.get("window_close_ms") or 0)):
-                _qf_horizon_rows[_existing_horizon] = _existing_row
-            else:
-                _qf_stale_horizons.append(_existing_horizon)
+        if (_existing_row is not None
+                and int(_existing_row.get("window_open_ms") or 0) == _existing_open
+                and int(_existing_row.get("window_open_ms") or 0) <= now_ms
+                < int(_existing_row.get("window_close_ms") or 0)):
+            _qf_horizon_rows[_existing_horizon] = _existing_row
+        else:
+            _qf_missing_horizons.append(_existing_horizon)
     if _qf_query_errors:
         st.error("Could not read stored horizon plans from Turso: " + "; ".join(_qf_query_errors))
-    _qf_existing_horizons = {}
+    _qf_bundle = {}
     for _existing_horizon, _existing_row in _qf_horizon_rows.items():
         _existing_payload = qf_horizons.json_safe_copy(
             _existing_row.get("payload") or {})
@@ -1526,35 +1527,12 @@ if screen == "qf":
             "plan_status": _existing_row.get("status") or "SCENARIO A ACTIVE",
             "outcome": _existing_row.get("outcome"),
         })
-        _qf_existing_horizons[_existing_horizon] = _existing_payload
-    _qf_bundle = {}
-    if _qf_horizon_rows or _qf_stale_horizons:
-        if qf_horizons.has_perp_market_data(m):
-            try:
-                _qf_bundle = qf_horizons.align_live_horizon_bundle(
-                    qf_horizons.build_horizon_bundle(
-                        m, now_ms, existing_horizons=_qf_existing_horizons, store=store),
-                    now_ms,
-                )
-            except Exception as e:  # noqa: BLE001 - never display a stale window after a refresh failure
-                st.error(f"Could not build the synchronized live horizon bundle "
-                         f"({type(e).__name__}: {e}).")
-        else:
-            _qf_bundle = {
-                horizon: {
-                    **qf_horizons.json_safe_copy(row.get("payload") or {}),
-                    "horizon": horizon,
-                    "window_open_ms": row.get("window_open_ms"),
-                    "window_close_ms": row.get("window_close_ms"),
-                    "plan_status": row.get("status") or "SCENARIO A ACTIVE",
-                    "outcome": row.get("outcome"),
-                }
-                for horizon, row in _qf_horizon_rows.items()
-            }
+        _qf_bundle[_existing_horizon] = _existing_payload
+    _qf_bundle = qf_horizons.align_live_horizon_bundle(_qf_bundle, now_ms)
 
     _qf_sim = _qf_bundle.get(_qf_horizon)
     if not panels.qf_plan_payload_displayable(_qf_sim):
-        st.warning(f"No current {_qf_horizon} forecast levels are available.")
+        st.warning(f"{_qf_horizon}: Missing anchored plan — waiting for worker")
     else:
         if _qf_sim.get("plan_status") is None:
             _qf_sim["plan_status"] = "SCENARIO A ACTIVE"
@@ -1614,6 +1592,13 @@ if screen == "qf":
                     qf_selfaudit.horizon_audit(
                         store, _qf_horizon, m.spot.frames,
                         now_ms=now_ms, simulation=_qf_sim)))
+    _qf_other_missing = [
+        horizon for horizon in _qf_missing_horizons if horizon != _qf_horizon
+    ]
+    if _qf_other_missing:
+        st.caption(
+            "Missing anchored plans — waiting for worker: "
+            + ", ".join(_qf_other_missing))
 
 # ---------- phone footer: the feed list, which lives in the folded-away sidebar on a desktop ----------
 if screen == "papu":

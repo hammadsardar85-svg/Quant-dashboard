@@ -74,3 +74,74 @@
   Targets: 58–65% directional accuracy, 65–72% 68%-band coverage,
   93–97% 95%-band coverage, 0 wick-only invalidations, and
   `write_lag_ms < 10000`.
+
+## 2026-12-18 Post-`5d231f8` Audit
+
+- Synced `main` at `5d231f8`; `verify_framework_lock()` remains green.
+- Commit `5d231f8` UI/table work and post-commit audit fixes did not change
+  GARCH(1,1), Deribit IV (`iv_weight = 0.35`), 3,000 Monte Carlo paths,
+  68/95/99.7% bands, or protected 1h/4h/1d math.
+- Updated framework lock: `core/qf_horizons.py`
+  `94bdf009d5acf8b086667ed1cb56dbdbecef3a4ab5aeb4137ba88de4f27459cc`,
+  `core/quant_forecast.py`
+  `07ad08a2f85a50fcaeceaada0db0c25da7ac1c690e918c1892519bf33a06f222`,
+  combined `3bc0072a658be1915dbe3a5ae376ae06640da2e84030d237888bcdfb835eb0c9`.
+- The 4h step table now renders each 1-hour bar as a real candle range ending
+  at `end_ms`, e.g. `H1 · 05:00–06:00 PKT`, instead of treating the bar close
+  label as its forward 4-hour span. It retains `HIGH/LOW/CLOSE/TYPE/VOL` and
+  wick ordering `L→H` / `H→L`.
+- `HIT` grading sets `mistake = None` in the outcome and the horizon audit
+  summary no longer falls back to the successful-target lesson as a mistake.
+- Turso credentials and `QF_UNLOCK_PASSPHRASE` are absent here. `1w` and `1M`
+  were not rerun or overwritten. Legacy rows remain pending: 1-week Dec 14
+  `id=71 v0` and 1-month Dec 1 `id=21 v3`. Single-run scoped rerun command:
+
+  ```bash
+  python - <<'PY'
+  import asyncio
+  import time
+  from worker import fetch_all, open_store
+  from core import qf_horizons, qf_selfaudit
+
+  now_ms = int(time.time() * 1000)
+  store = open_store()
+  store.sync()
+  market = qf_horizons.sanitize_spot_tick(asyncio.run(fetch_all()), now_ms)
+  for horizon, legacy_id in (("1w", 71), ("1M", 21)):
+      for row in store.qf_horizon_plans(horizon=horizon, limit=10000):
+          if int(row.get("id") or 0) == legacy_id:
+              store.update_qf_horizon_plan(
+                  legacy_id, "SUPERSEDED", now_ms,
+                  {"legacy_refresh": "pre-5d231f8 row superseded by scoped rerun"},
+                  score=False,
+              )
+      payload = qf_horizons.build_horizon(horizon, market, now_ms, store=store)
+      qf_selfaudit.ensure_horizon_plan(
+          store, market, horizon, now_ms, prebuilt_payload=payload)
+  store.sync()
+  PY
+  ```
+
+- Calibration carry-forward: `build_horizon` still reads persisted
+  `qf_calibration_state` through `get_calibrated_sigma_multiplier` and
+  `effective_sigma_calibration`; therefore frozen values such as
+  1h `0.9842` and 4h `0.9268` velocity elasticity can influence the model.
+  This is carry-forward, not a repair write. No function in this audit wrote
+  `qf_calibration_state` and audit-only policy remains `applied: false`.
+- Worker missing-row finding: `persist_and_grade()` runs the horizon cycle on
+  every pass and `ensure_horizon_plan()` creates the current 1h/4h/1d windows
+  at their exact UTC anchors. A Turso result of `03:14 UTC NO ROW FOR CURRENT
+  WINDOW` is consistent with a pass that did not sync/persist or a market
+  availability/plan-validity rejection, not a boundary mismatch. 03:14 is inside
+  the 03:00–04:00 1h window and already inside the 00:00 4h / 00:00 1d anchors.
+  No 1h/4h/1d math or timing change is made.
+- Gamma: `gamma.regime` is signed exactly from `net_gex_usd_per_1pct`:
+  positive GEX -> `positive`, negative GEX -> `negative`, zero -> `unknown`.
+- Scenario B: isolated by active-view tests and payload checks; no verified
+  Scenario A level/text leak.
+- Invalidation: only confirmed closed-candle rules breach; wick-only touches
+  remain caution-only and unclosed candles do not confirm.
+- Other category checks: 4h range label and HIT-mistake fallback were fixed.
+  No additional clear bug was found in the scoped audit categories.
+- Accuracy targets remain 58–65% directional, 65–72% 68%-band,
+  93–97% 95%-band, 0 wick-only invalidations, and `write_lag_ms < 10000`.

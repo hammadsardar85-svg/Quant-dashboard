@@ -3463,6 +3463,7 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
             f"{month_end_label} · 05:00 PKT"))
 
     rows = []
+    projected_candles = sim.get("projected_candles") or []
     for index, step in enumerate(step_breakdown):
         if index < len(monthly_labels):
             step_label, time_label = monthly_labels[index]
@@ -3471,16 +3472,13 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
             step_label = step.get("step")
             high_time = step.get("high_time_pkt") or "—"
             low_time = step.get("low_time_pkt") or "—"
-        if sim.get("horizon") == "4h" and isinstance(step_label, str):
-            parts = step_label.rsplit(" · ", 1)
-            if len(parts) == 2:
-                start_text = parts[1].replace(" PKT", "")
-                try:
-                    start_hour = int(start_text.split(":", 1)[0])
-                    end_hour = (start_hour + 4) % 24
-                    step_label = f"{parts[0]} · {start_hour:02d}:{start_text.split(':', 1)[1]}–{end_hour:02d}:{start_text.split(':', 1)[1]} PKT"
-                except (TypeError, ValueError):
-                    pass
+        if sim.get("horizon") == "4h":
+            candle = projected_candles[index] if index < len(projected_candles) else {}
+            end_ms = int(candle.get("end_ms") or candle.get("timestamp_ms") or 0)
+            if end_ms:
+                pkt_end = datetime.fromtimestamp(end_ms / 1000, timezone.utc) + timedelta(hours=5)
+                pkt_start = pkt_end - timedelta(hours=1)
+                step_label = f"H{index + 1} · {pkt_start:%H:%M}–{pkt_end:%H:%M} PKT"
         high_label = f"{money(step.get('high'))} · {high_time}"
         low_label = f"{money(step.get('low'))} · {low_time}"
         wick_order = ""

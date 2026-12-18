@@ -1156,8 +1156,12 @@ def horizon_audit(store, horizon: str, frames: dict, now_ms: int | None = None,
         sum(1 for row in scored if row["outcome"].get("double_invalidated")))
     latest = scored[0]["outcome"]
     out["latest"] = latest
-    out["mistake"] = latest.get("mistake") or latest.get("lesson") or \
-        "No mistake: direction, limits and projected levels held."
+    latest_verdict = str(latest.get("verdict") or "").upper()
+    out["mistake"] = (
+        None if latest_verdict == "HIT"
+        else latest.get("mistake") or latest.get("lesson")
+        or "No mistake: direction, limits and projected levels held."
+    )
     out["latest_verdict"] = latest.get("verdict") or (
         "MISSED" if latest.get("mistake") else "MET")
     out["root_cause"] = latest.get("root_cause") or out["mistake"]

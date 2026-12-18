@@ -939,9 +939,39 @@ def test_horizon_audit_shows_loaded_postmortems_during_an_active_window():
             {"outcome": {"root_cause": "second historical result"}},
         ],
     })
-
     assert "Active window in progress (2 historical post-mortems loaded)" in rendered
     assert "No closed horizon window has been graded yet" not in rendered
+
+
+def test_horizon_audit_hit_has_no_mistake():
+    from core.qf_selfaudit import horizon_audit
+
+    class Store:
+        def qf_horizon_plans(self, horizon=None, limit=100):
+            return [{
+                "horizon": "1h",
+                "window_open_ms": 100,
+                "window_close_ms": 200,
+                "scored_ms": 250,
+                "status": "SCENARIO A TARGET HIT",
+                "outcome": {
+                    "graded": True,
+                    "verdict": "HIT",
+                    "mistake": None,
+                    "lesson": "1h target reached; hard invalidation held.",
+                    "root_cause": "Scenario A target was reached.",
+                },
+            }]
+
+        def qf_selfaudits(self, horizon=None, limit=100):
+            return []
+
+        def qf_calibration_state(self, horizon):
+            return None
+
+    audit = horizon_audit(Store(), "1h", {}, now_ms=300)
+    assert audit["latest_verdict"] == "HIT"
+    assert audit["mistake"] is None
 
 
 def test_horizon_audit_ignores_scored_rows_for_an_open_window_and_uses_live_diagnostics():
@@ -2726,6 +2756,30 @@ def test_horizon_anchors_follow_the_exact_pkt_windows():
     assert datetime.fromtimestamp((daily_open + 5 * HOUR) / 1000, timezone.utc).hour == 5
     assert datetime.fromtimestamp((weekly_open + 5 * HOUR) / 1000, timezone.utc).weekday() == 0
     assert datetime.fromtimestamp((monthly_open + 5 * HOUR) / 1000, timezone.utc).day == 1
+
+
+def test_four_hour_step_table_uses_one_hour_candle_ranges():
+    from datetime import datetime, timezone
+
+    end_ms = int(datetime(2026, 12, 18, 1, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    rendered = panels.qf_horizon_overview_html({
+        "available": True,
+        "horizon": "4h",
+        "projected_candles": [{"end_ms": end_ms}],
+        "step_breakdown": [{
+            "step": "H1 · 06:00 PKT",
+            "high": 43500.0,
+            "low": 43449.0,
+            "close": 43480.0,
+            "direction": "Bearish",
+            "volatility": "Moderate",
+            "high_time_ms": end_ms - 15 * 60_000,
+            "low_time_ms": end_ms - 45 * 60_000,
+        }],
+    })
+    assert "H1 · 05:00–06:00 PKT" in rendered
+    assert "H1 · 06:00–10:00 PKT" not in rendered
+    assert "L→H" in rendered
 
 
 def test_live_horizon_windows_and_projection_steps_at_1942_pkt():

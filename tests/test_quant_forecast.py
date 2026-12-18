@@ -149,10 +149,13 @@ def test_invalidation_is_a_decisive_breach_of_the_whole_day_level():
     plan = _plan_fixed(below=79_000.0, atr=200.0)
     one_shallow = candles([80_000, 78_950, 80_000, 80_000, 80_000, 80_000])      # one 01:00 close 50 below, back by 02:00
     assert qf.invalidation_hit(plan, one_shallow, DAY0 + 6 * H) is None, "a single shallow hourly close is a wick"
-    at_4h = candles([80_000, 80_000, 80_000, 78_990])                            # closes at 04:00
-    hit = qf.invalidation_hit(plan, at_4h, DAY0 + 4 * H)
+    hourly = candles([80_000, 80_000, 80_000, 80_000])
+    at_4h = candles([78_990], start=DAY0, bar=4 * H)
+    hit = qf.invalidation_hit(plan, {"1h": hourly, "4h": at_4h}, DAY0 + 4 * H)
     assert hit and hit["basis"] == "4-hour close" and hit["close_ms"] == DAY0 + 4 * H
-    assert qf.invalidation_hit(plan, at_4h, DAY0 + 3 * H) is None, "a candle still forming does not count"
+    assert qf.invalidation_hit(
+        plan, {"1h": hourly, "4h": at_4h}, DAY0 + 3 * H) is None, \
+        "a candle still forming does not count"
     sustained = candles([80_000, 78_950, 78_960, 80_000])                        # the 02:00 and 03:00 closes both below
     hit = qf.invalidation_hit(plan, sustained, DAY0 + 4 * H)
     assert hit and hit["basis"] == "2 hourly closes in a row" and hit["close_ms"] == DAY0 + 3 * H
@@ -251,9 +254,7 @@ def test_scoring_waits_for_the_window_and_reads_the_day():
     assert short["scored"] and short["close"] == closes[7] and short["high"] < 80_500
 
 
-def test_the_sigma_scale_is_the_last_days_realised_over_projected_range_bounded(monkeypatch):
-    """Approved 30 Oct: a bounded sigma scale from the last ten days, measured against what this engine would
-    have projected for each of them, and applied to every hour of the plan."""
+def test_legacy_sigma_scale_is_audit_only_and_does_not_change_the_plan(monkeypatch):
     df = hourly(800, DAY0 - 800 * H)
     plain = qf.calibration(df, DAY0)
     assert plain["days"] == 10 and plain["window_days"] == 10 and plain["bounds"] == [0.8, 1.3]
@@ -269,7 +270,7 @@ def test_the_sigma_scale_is_the_last_days_realised_over_projected_range_bounded(
     assert qf.calibration(flat, DAY0)["scale"] == 0.8, "no range at all: the lower bound"
     assert qf.calibration(df.tail(200), DAY0)["scale"] == 1.0, "too little history: no change"
     assert qf.calibration(df.tail(200), DAY0)["days"] == 0
-    # the plan's sigmas, bands and invalidation carry the scale
+    # The legacy estimate is retained for audit, but cannot scale a live plan.
     monkeypatch.setattr(qf, "calibration", lambda closed, now_ms, days=10: {"scale": 1.3, "ratio": 1.4, "days": 10,
                                                                              "window_days": 10, "bounds": [0.8, 1.3]})
     hot = _plan(df, DAY0 + 60_000)
@@ -277,11 +278,14 @@ def test_the_sigma_scale_is_the_last_days_realised_over_projected_range_bounded(
                                                                              "window_days": 10, "bounds": [0.8, 1.3]})
     cool = _plan(df, DAY0 + 60_000)
     assert hot["calibration"]["scale"] == 1.3 and cool["calibration"]["scale"] == 1.0
-    assert all(abs(a["sigma_pct"] / b["sigma_pct"] - 1.3) < 0.01 for a, b in zip(hot["hours"], cool["hours"])), "rounded to 3 places"
+    assert hot["calibration"]["applied"] is False
+    assert cool["calibration"]["applied"] is False
+    assert all(a["sigma_pct"] == b["sigma_pct"]
+               for a, b in zip(hot["hours"], cool["hours"]))
     width = lambda p: p["hours"][-1]["band_high"] - p["hours"][-1]["band_low"]
-    assert 1.2 < width(hot) / width(cool) < 1.4
+    assert width(hot) == width(cool)
     from core import qf_selfaudit
-    assert qf_selfaudit.calibration_text(hot) == "auto-calibrated (sigma x1.30: the last 10 days traded 1.40x the range the model expected, bounded 0.8-1.3)"
+    assert qf_selfaudit.calibration_text(hot).startswith("audit-only")
     assert qf_selfaudit.calibration_text({"calibration": {"scale": 1.0, "days": 0, "ratio": None}}) == qf_selfaudit.NO_CALIBRATION
 
 
@@ -354,10 +358,12 @@ def test_one_pass_makes_the_day_plan_once_and_replaces_it_when_broken(tmp_path, 
     level = plan["invalidation"].get("below") or plan["invalidation"]["above"]
     side = "below" if "below" in plan["invalidation"] else "above"
     away = level * (0.99 if side == "below" else 1.01)
-    later = pd.concat([hist, candles([plan["origin"]] * 3 + [away], start=DAY0)], ignore_index=True)
+    later = pd.concat([hist, candles([plan["origin"]] * 2 + [away] * 2, start=DAY0)], ignore_index=True)
     ev = qa.run(store, _M(later, price=away), DAY0 + 4 * H + 60_000)
     assert [e.kind for e in ev] == ["qf_invalid"] and "\n📊 PLAN B · " in ev[0].headline
-    assert ev[0].headline.startswith(f"🔴 DAY PLAN OFF · BTC ${away:,.0f}\nA 4-hour candle closed at ${away:,.0f}, {side} the ${level:,.0f} line at ")
+    assert ev[0].headline.startswith(
+        f"🔴 DAY PLAN OFF · BTC ${away:,.0f}\nA second 1-hour candle in a row "
+        f"closed at ${away:,.0f}, {side} the ${level:,.0f} line at ")
     assert "The morning plan is over; here is the replacement." in ev[0].headline
     assert "Macro structure" not in ev[0].headline and "roadmap" not in ev[0].headline
     rows = store.qf_plans(DAY0)
@@ -368,7 +374,7 @@ def test_one_pass_makes_the_day_plan_once_and_replaces_it_when_broken(tmp_path, 
     p1 = rows[1]["payload"]
     lvl = p1["invalidation"].get("below") or p1["invalidation"]["above"]
     far = lvl * (0.98 if "below" in p1["invalidation"] else 1.02)
-    later2 = pd.concat([later, candles([away] * 3 + [far], start=DAY0 + 4 * H)], ignore_index=True)
+    later2 = pd.concat([later, candles([away] * 2 + [far] * 2, start=DAY0 + 4 * H)], ignore_index=True)
     ev = qa.run(store, _M(later2, price=far), DAY0 + 8 * H + 60_000)
     assert [e.kind for e in ev] == ["qf_invalid"] and ev[0].headline.startswith(f"🔴 DAY PLAN OFF AGAIN · BTC ${far:,.0f}\n")
     assert ("That is the second time today, so there is no plan for the rest of the day: stand aside until "
@@ -872,47 +878,11 @@ def test_the_timeline_tree_and_the_trade_directive_follow_the_clock_and_the_plan
     assert "Trade: LONG · entry $79,600–$80,000 · stop $79,000 · TP $80,267 / $80,533 / $80,800" == qa.directive_line(p)
 
 
-def test_the_magnitude_scaler_widens_the_target_once_on_force_the_simulation_did_not_have():
-    p = _plan_fixed()
-    p["value_area"] = {"poc": 79_900.0, "high": 80_100.0, "low": 79_700.0}
-    p["levels"] = [{"label": "call wall", "price": 81_200.0, "side": "above", "p_touch": 0.2},
-                   {"label": "air pocket", "price": 81_500.0, "side": "above", "p_touch": 0.1},
-                   {"label": "POC", "price": 81_000.0, "side": "above", "p_touch": 0.3}]
-    quiet = pd.DataFrame({"timestamp": [DAY0 - (24 - k) * H for k in range(24)], "delta": [20.0, -20.0] * 12,
-                          "oi_btc": [10_000.0 + k for k in range(24)]})
-    h1 = candles([80_000, 80_050, 80_300], start=DAY0)                           # the 02:00 hour opens 80,050, closes 80,300: through VAH
-    now = DAY0 + 3 * H                                                           # ...and has closed
-    t2 = [DAY0 + H, DAY0 + 2 * H]
-    # 1. a loud hour of taker flow the plan's way: 1.5x the usual hour's gross delta
-    loud = pd.concat([quiet, pd.DataFrame({"timestamp": t2, "delta": [5.0, 40.0], "oi_btc": [10_024.0, 10_025.0]})])
-    plan = {**p, "hours": [dict(h) for h in p["hours"]]}
-    mg = qf.magnitude_scale(plan, h1, loud, now)
-    assert mg and mg["to"] == 81_200.0 and mg["level"] == "call wall" and mg["from"] == 80_800.0 and mg["t_ms"] == now
-    assert "2.0x the usual hour's" in mg["trigger"] and plan["projected_high"]["price"] == 81_200.0
-    assert "81,200" in plan["scenario_a"] and plan["magnitude"] is mg
-    assert qf.magnitude_scale(plan, h1, loud, now + H) is None, "once a day"
-    # 2. no force: 1.4x is under the line; nothing moves
-    mild = pd.concat([quiet, pd.DataFrame({"timestamp": t2, "delta": [5.0, 28.0], "oi_btc": [10_024.0, 10_025.0]})])
-    plan = {**p, "hours": [dict(h) for h in p["hours"]]}
-    assert qf.magnitude_scale(plan, h1, mild, now) is None and plan["projected_high"]["price"] == 80_800.0
-    # 3. open interest surging on the hour that closed through the value area high
-    jump = pd.concat([quiet, pd.DataFrame({"timestamp": t2, "delta": [5.0, 5.0], "oi_btc": [10_024.0, 10_399.0]})])
-    plan = {**p, "hours": [dict(h) for h in p["hours"]]}
-    mg = qf.magnitude_scale(plan, h1, jump, now)
-    assert mg and mg["trigger"].startswith("open interest surged +375 BTC on the hourly close through the value area high $80,100")
-    flat = candles([80_000, 80_050, 80_090], start=DAY0)                         # the same surge, no break of the VAH
-    plan = {**p, "hours": [dict(h) for h in p["hours"]]}
-    assert qf.magnitude_scale(plan, flat, jump, now) is None
-    assert qf.magnitude_scale({**p, "hours": list(p["hours"])}, h1, jump, now - H) is None, "the break hour has not closed yet"
-    # 4. no level beyond the target: nothing to widen to
-    plan = {**p, "hours": [dict(h) for h in p["hours"]], "levels": []}
-    assert qf.magnitude_scale(plan, h1, loud, now) is None
-    assert qf.magnitude_scale({**p, "regime": "neutral"}, h1, loud, now) is None
-    # the write-up is dropped when its numbers no longer hold, and the panel says what moved
-    from ui import panels
-    plan = {**p, "hours": [dict(h) for h in p["hours"]], "writeup": {"summary": "old words", "model": "x"}}
-    qf.magnitude_scale(plan, h1, loud, now)
-    assert "rejected" in plan["writeup"] and "Target widened $80,800 → $81,200 (call wall)" in panels.qf_wire_html(plan)
+def test_legacy_magnitude_scaler_is_disabled_without_mutating_the_plan():
+    plan = _plan_fixed()
+    before = dict(plan)
+    assert qf.magnitude_scale(plan, candles([80_000, 80_300]), None, DAY0 + 3 * H) is None
+    assert plan == before
 
 
 def test_the_tier_messages_say_what_happened_and_that_the_plan_stands():

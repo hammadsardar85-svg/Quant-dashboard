@@ -141,21 +141,23 @@ def todays_plan(store, day_utc: str | None = None, now_ms: int | None = None) ->
             horizon_rows, "1d", day, now_ms=now)
     if horizon_row is not None:
         horizon_payload = horizon_row.get("payload") or {}
+        from core import qf_horizons
+        active_horizon_view = qf_horizons.active_scenario_view(
+            horizon_payload, str(horizon_row.get("status") or "SCENARIO A ACTIVE"))
         daily_levels = {
             "status": horizon_row.get("status") or "SCENARIO A ACTIVE",
             "projected_high": qf_horizons.json_safe_copy(
-                horizon_payload.get("projected_high") or {}),
+                active_horizon_view.get("projected_high") or {}),
             "projected_low": qf_horizons.json_safe_copy(
-                horizon_payload.get("projected_low") or {}),
-            "exact_target_price": horizon_payload.get("exact_target_price"),
+                active_horizon_view.get("projected_low") or {}),
+            "exact_target_price": (active_horizon_view.get("target") or {}).get("price"),
             "invalidation_a": qf_horizons.json_safe_copy(
-                horizon_payload.get("invalidation_a")
-                or horizon_payload.get("invalidation") or {}),
-            "trade_zones": qf_horizons.json_safe_copy(horizon_payload.get("trade_zones") or {}),
+                active_horizon_view.get("invalidation") or {}),
+            "trade_zones": qf_horizons.json_safe_copy(
+                active_horizon_view.get("trade_zone") or {}),
             "invalidation": qf_horizons.json_safe_copy(
-                horizon_payload.get("invalidation_a") or horizon_payload.get("invalidation") or {}),
-            "active_scenario_view": qf_horizons.json_safe_copy(
-                horizon_payload.get("active_scenario_view") or {}),
+                active_horizon_view.get("invalidation") or {}),
+            "active_scenario_view": qf_horizons.json_safe_copy(active_horizon_view),
             "window_open_utc": _iso(horizon_row.get("window_open_ms")),
             "window_close_utc": _iso(horizon_row.get("window_close_ms")),
         }

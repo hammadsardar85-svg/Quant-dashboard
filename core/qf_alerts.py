@@ -166,7 +166,8 @@ def audit(plan: dict, frames: dict, flow15: pd.DataFrame | None, now_ms: int) ->
     if plan.get("regime") == "locked":
         return {"status": "locked", "cautions": [], "holds": [], "invalidation": None}
     h1, m15 = frames.get("1h"), frames.get("15m")
-    inv = qf.invalidation_hit(plan, h1, now_ms) if h1 is not None else None
+    inv = (qf.invalidation_hit(plan, frames, now_ms)
+           if h1 is not None or frames.get("4h") is not None else None)
     inv_ms = inv["close_ms"] if inv else None
     cautions = []
     for s in shocks(plan, m15, now_ms):
@@ -707,22 +708,8 @@ def scheduled_horizon_events(store, m, now_ms: int, daily_plan: dict | None = No
         if row is None:
             continue
         sim = qf_horizons.json_safe_copy(row.get("payload") or {})
-        parent_order = {
-            "1h": ("1w", "1M"), "4h": ("1w", "1M"),
-            "1d": ("1w", "1M"), "1w": ("1M",), "1M": (),
-        }
-        higher_context = {}
-        for parent in parent_order[horizon]:
-            parent_open, _ = qf_horizons.window_bounds(parent, now_ms)
-            parent_row = (store.qf_horizon_plan(parent, parent_open)
-                          if store is not None else None)
-            if parent_row is not None:
-                higher_context[parent] = {
-                    **(parent_row.get("payload") or {}),
-                    "plan_status": parent_row.get("status") or "SCENARIO A ACTIVE",
-                }
         qf_horizons.apply_active_scenario(
-            sim, str(row.get("status") or "SCENARIO A ACTIVE"), higher_context)
+            sim, str(row.get("status") or "SCENARIO A ACTIVE"))
         open_ms = int(row["window_open_ms"])
         close_ms = int(row["window_close_ms"])
         tier = sim.get("volatility_tier") or "Moderate"

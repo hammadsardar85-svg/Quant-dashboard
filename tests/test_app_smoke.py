@@ -784,9 +784,7 @@ def test_scenario_b_target_hit_propagates_status_outcome_and_display(app, monkey
     assert all(sim["decision_card"]["overall_bias"] == "Bullish" for sim in rendered)
     assert captured_contexts, "Expected apply_active_scenario to run for Scenario B"
     ctx = captured_contexts[-1]
-    assert isinstance(ctx, dict) and "1d" in ctx
-    assert ctx["1d"]["horizon"] == "1d"
-    assert ctx["1d"]["origin"] == 47_580.1
+    assert ctx == {}
 
 
 def test_quant_forecast_query_failure_renders_error_without_halt(app, monkeypatch):

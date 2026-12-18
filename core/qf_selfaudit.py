@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 from pathlib import Path
 import time
@@ -19,7 +20,9 @@ from core.qf_audit_team import (
     VELOCITY_ELASTICITY_MIN,
     clamp_calibration,
 )
+from core.qf_policy import calibration_writes_enabled
 
+log = logging.getLogger(__name__)
 GRAVITY_LABELS = ("est. liquidation zone", "air pocket", "call wall", "put wall", "gamma flip")
 WIDE_X, NARROW_X = 1.25, 0.75
 LOOKBACK_DAYS = 3
@@ -265,46 +268,14 @@ def verify_horizon_sync(bundle: dict[str, dict]) -> dict[str, dict]:
 
 
 def _scenario_b_reversal_target(payload: dict) -> float | None:
-    origin = _audit_origin(payload)
-    if origin is None:
+    target = ((payload.get("scenario_b_plan") or {}).get("target") or {}).get("price")
+    if target is None:
         return None
     try:
-        sigma_dollars = abs(origin) * math.sqrt(sum(
-            float(value) ** 2 for value in (payload.get("sigma_per_bar") or [])))
+        target = float(target)
     except (TypeError, ValueError, OverflowError):
         return None
-    if not math.isfinite(sigma_dollars):
-        return None
-    invalidation = payload.get("invalidation_a") or payload.get("invalidation") or {}
-    regime = str(payload.get("predicted_direction") or payload.get("directional_regime")
-                 or payload.get("regime") or "").lower()
-    if regime == "bearish" and invalidation.get("above") is not None:
-        try:
-            level = float(invalidation["above"])
-        except (TypeError, ValueError, OverflowError):
-            return None
-        wall = payload.get("dealer_call_wall")
-        try:
-            wall = float(wall)
-        except (TypeError, ValueError, OverflowError):
-            wall = None
-        if wall is not None and math.isfinite(wall) and wall > level:
-            return wall
-        return round(origin + 2.0 * sigma_dollars, 2)
-    if regime == "bullish" and invalidation.get("below") is not None:
-        try:
-            level = float(invalidation["below"])
-        except (TypeError, ValueError, OverflowError):
-            return None
-        wall = payload.get("dealer_put_wall")
-        try:
-            wall = float(wall)
-        except (TypeError, ValueError, OverflowError):
-            wall = None
-        if wall is not None and math.isfinite(wall) and wall < level:
-            return wall
-        return round(origin - 2.0 * sigma_dollars, 2)
-    return None
+    return target if math.isfinite(target) and target > 0 else None
 
 
 def _window_open_candle_price(frame, window_open_ms: int) -> float | None:
@@ -343,12 +314,11 @@ def _horizon_plan_issue(payload: dict, window_open_ms: int,
 
 
 def cleanup_broken_audit_rows(store) -> int:
-    """Supersede broken legacy plans and neutralize calibration learned from them."""
+    """Supersede broken legacy plans without changing frozen calibration."""
     if store is None:
         return 0
     now_ms = time.time_ns() // 1_000_000
     superseded = 0
-    reset_horizons = set()
     for row in store.qf_horizon_plans(limit=10000):
         if str(row.get("status") or "").upper() == "SUPERSEDED":
             continue
@@ -385,14 +355,6 @@ def cleanup_broken_audit_rows(store) -> int:
         if store.update_qf_horizon_plan(
                 row["id"], "SUPERSEDED", now_ms, score=True):
             superseded += 1
-            if row.get("horizon") in ("4h", "1d"):
-                reset_horizons.add(str(row["horizon"]))
-
-    for horizon in reset_horizons:
-        store.put_qf_calibration_state(
-            horizon, {}, 1.0, 0.0, now_ms,
-            "Reset to neutral after superseding broken audit rows",
-            velocity_elasticity=1.0)
     return superseded
 
 
@@ -401,6 +363,9 @@ def calibration_text(plan: dict) -> str:
     c = plan.get("calibration") or {}
     if not c.get("days") or c.get("ratio") is None:
         return NO_CALIBRATION
+    if c.get("applied") is False:
+        return (f"audit-only shadow proposal (sigma x{c['scale']:.2f}: the last "
+                f"{c['days']} days traded {c['ratio']:.2f}x the range the model expected)")
     return (f"auto-calibrated (sigma x{c['scale']:.2f}: the last {c['days']} days traded "
             f"{c['ratio']:.2f}x the range the model expected, bounded {c['bounds'][0]}-{c['bounds'][1]})")
 
@@ -524,14 +489,11 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         or (payload.get("weekly_invalidation") if horizon == "1w" else None)
         or payload.get("invalidation") or {}
     )
-    inv = invalidation_a
-    close_prices = actual["close"].astype(float)
-    hard_invalidation_breached = bool(
-        inv.get("below") is not None
-        and bool((close_prices <= float(inv["below"])).any())
-        or inv.get("above") is not None
-        and bool((close_prices >= float(inv["above"])).any())
-    )
+    from core import qf_invalidation
+    observation_start = max(start, int(row.get("created_ms") or start))
+    invalidation_a_result = qf_invalidation.evaluate(
+        horizon, invalidation_a, frames, observation_start, close, close)
+    hard_invalidation_breached = invalidation_a_result["breached"]
     invalidation_held = not hard_invalidation_breached
     predicted = str(
         payload.get("predicted_direction") or payload.get("directional_regime")
@@ -608,16 +570,6 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
     def target_was_touched(target: dict) -> bool:
         return target_touch_ms(target) is not None
 
-    def invalidation_hit(levels: dict, observations: pd.DataFrame = actual) -> bool:
-        if observations.empty:
-            return False
-        observed_closes = observations["close"].astype(float)
-        return bool(
-            levels.get("below") is not None
-            and bool((observed_closes <= float(levels["below"])).any())
-            or levels.get("above") is not None
-            and bool((observed_closes >= float(levels["above"])).any()))
-
     sequence = payload.get("path_sequence") or {}
     first_target = sequence.get("first_target") or payload.get("first_target") or {}
     second_target = sequence.get("second_target") or payload.get("second_target") or {}
@@ -655,21 +607,10 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
                               and first_target_touch_ms != second_target_touch_ms)
         sequence_hit = bool(sequence_evaluated and first_target_touch_ms < second_target_touch_ms)
 
-    scenario_b_target = payload.get("scenario_b_target") or (
-        payload.get("scenario_b_plan") or {}).get("target") or {}
+    scenario_b_target = (payload.get("scenario_b_plan") or {}).get("target") or {}
     invalidation_b = payload.get("invalidation_b") or {}
-    a_breach_mask = np.zeros(len(actual), dtype=bool)
-    actual_closes = close_prices.to_numpy()
-    if invalidation_a.get("below") is not None:
-        a_breach_mask |= actual_closes <= float(invalidation_a["below"])
-    if invalidation_a.get("above") is not None:
-        a_breach_mask |= actual_closes >= float(invalidation_a["above"])
-    a_breach_rows = actual[a_breach_mask]
-    invalidation_a_breached = not a_breach_rows.empty
-    a_breach_ms = (
-        int(a_breach_rows["timestamp"].astype("int64").iloc[0]) + bar_ms
-        if invalidation_a_breached else None
-    )
+    invalidation_a_breached = invalidation_a_result["breached"]
+    a_breach_ms = invalidation_a_result["close_ms"]
     activation_after_ms = (
         a_breach_ms if a_breach_ms is not None else close)
     target_hit_ms = (
@@ -681,7 +622,10 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
     scenario_a_hit = target_hit_ms is not None
     after_activation = actual[
         actual["timestamp"].astype("int64") >= activation_after_ms]
-    invalidation_b_breached = invalidation_hit(invalidation_b, after_activation)
+    invalidation_b_result = qf_invalidation.evaluate(
+        horizon, invalidation_b, frames,
+        max(observation_start, activation_after_ms), close, close)
+    invalidation_b_breached = invalidation_b_result["breached"]
     double_invalidated = invalidation_a_breached and invalidation_b_breached
     quantified_scenario_b_target = (
         _scenario_b_reversal_target(payload) if invalidation_a_breached else None)
@@ -796,10 +740,7 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         "actual_direction": actual_direction,
         "invalidation_held": bool(invalidation_held),
         "invalidation_wick_touched": bool(
-            (inv.get("below") is not None
-             and lo <= float(inv["below"]))
-            or (inv.get("above") is not None
-                and hi >= float(inv["above"]))),
+            invalidation_a_result["wick_touched"]),
         "scenario_a_wick_touched": bool(
             (invalidation_a.get("below") is not None
              and float(actual["low"].astype(float).min()) <= float(invalidation_a["below"]))
@@ -823,8 +764,11 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         "close_error_usd": close_error_usd,
         "close_error_pct": close_error_pct,
         "exact_target_price": exact_level,
+        "exact_target_close": exact_level,
         "exact_level_error_usd": exact_level_error_usd,
         "exact_level_error_pct": exact_level_error_pct,
+        "exact_target_close_error_usd": exact_level_error_usd,
+        "exact_target_close_error_pct": exact_level_error_pct,
         "avg_price_error_usd": avg_price_error_usd,
         "avg_price_error_pct": avg_price_error_pct,
         "target_hit": target_hit,
@@ -842,7 +786,13 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         "scenario_b_target": quantified_scenario_b_target,
         "scenario_b_hit": bool(scenario_b_hit),
         "invalidation_a_breached": bool(invalidation_a_breached),
+        "invalidation_breach_basis": invalidation_a_result["basis"],
+        "invalidation_close_price": invalidation_a_result["close"],
+        "invalidation_close_ms": invalidation_a_result["close_ms"],
         "invalidation_b_breached": bool(invalidation_b_breached),
+        "invalidation_b_breach_basis": invalidation_b_result["basis"],
+        "invalidation_b_close_price": invalidation_b_result["close"],
+        "invalidation_b_close_ms": invalidation_b_result["close_ms"],
         "double_invalidated": bool(double_invalidated),
         "volatility_tier_hit": bool(tier_hit),
         "predicted_volatility_tier": predicted_tier,
@@ -858,7 +808,7 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         "actual_start_ms": int(actual["timestamp"].astype("int64").iloc[0]),
         "actual_end_ms": int(actual["timestamp"].astype("int64").iloc[-1]) + bar_ms,
         "lesson": lesson,
-        "mistake": None if not issues else lesson,
+        "mistake": None if verdict == "HIT" or not issues else lesson,
     }
     return outcome
 
@@ -899,12 +849,10 @@ def grade_daily_decision(row: dict, frames: dict) -> dict | None:
             len(range68) >= 2 and float(range68[0]) <= close <= float(range68[1]))
         target_hit = direction_hit
     closes = actual["close"].astype(float)
-    invalidation_breached = bool(
-        (invalidation.get("below") is not None
-         and (closes <= float(invalidation["below"])).any())
-        or (invalidation.get("above") is not None
-            and (closes >= float(invalidation["above"])).any())
-    )
+    from core import qf_invalidation
+    invalidation_result = qf_invalidation.evaluate(
+        "1d", invalidation, frames, opened, closed, closed)
+    invalidation_breached = invalidation_result["breached"]
     expected_range = payload.get("expected_range")
     realized_range = high - low
     volatility_miss = False
@@ -931,6 +879,10 @@ def grade_daily_decision(row: dict, frames: dict) -> dict | None:
         "target_hit": bool(target_hit),
         "target_price": float(target) if target is not None else None,
         "invalidation_breached": invalidation_breached,
+        "invalidation_wick_touched": invalidation_result["wick_touched"],
+        "invalidation_breach_basis": invalidation_result["basis"],
+        "invalidation_close_price": invalidation_result["close"],
+        "invalidation_close_ms": invalidation_result["close_ms"],
         "invalidation": qf_horizons.json_safe_copy(invalidation),
         "realized_high": round(high, 2),
         "realized_low": round(low, 2),
@@ -1019,52 +971,12 @@ def recompute_qf_calibration_state(store, now_ms: int | None = None) -> dict[str
     """Rebuild horizon calibration solely from valid, scored horizon audit outcomes."""
     if store is None:
         raise ValueError("A persistent store is required to recompute calibration.")
-    from core.framework_lock import calibration_mutations_enabled
-    write_calibration = calibration_mutations_enabled()
     from core import qf_horizons
 
     updated_ms = int(now_ms if now_ms is not None else time.time_ns() // 1_000_000)
     results = {}
     for horizon in qf_horizons.HORIZONS:
         history = _historical_calibration(store, horizon)
-        prior = store.qf_calibration_state(horizon) or {}
-        factor_multipliers = prior.get("factor_multipliers")
-        if not isinstance(factor_multipliers, dict):
-            factor_multipliers = {}
-        try:
-            prior_velocity = float(
-                prior.get("velocity_elasticity", VELOCITY_ELASTICITY_DEFAULT))
-        except (TypeError, ValueError):
-            prior_velocity = VELOCITY_ELASTICITY_DEFAULT
-        sigma_multiplier = clamp_calibration(
-            history["sigma_multiplier"], _sigma_sample_floor(
-                history["samples"], horizon), SIGMA_MAX)
-        drift_bias_adjustment = history["drift_bias_adjustment"]
-        velocity_elasticity = clamp_calibration(
-            prior_velocity,
-            VELOCITY_ELASTICITY_MIN, VELOCITY_ELASTICITY_MAX)
-        summary = f"Recomputed from {history['samples']} valid scored horizon windows"
-        try:
-            prior_numbers = (
-                float(prior.get("sigma_multiplier")),
-                float(prior.get("drift_bias_adjustment")),
-                float(prior.get("velocity_elasticity")),
-            )
-        except (TypeError, ValueError):
-            prior_numbers = ()
-        same = (
-            prior
-            and prior.get("factor_multipliers") == factor_multipliers
-            and prior_numbers == (
-                sigma_multiplier, drift_bias_adjustment, velocity_elasticity)
-            and prior.get("rectification_summary") == summary
-        )
-        if not same and write_calibration:
-            store.put_qf_calibration_state(
-                horizon, factor_multipliers, sigma_multiplier,
-                drift_bias_adjustment, updated_ms, summary,
-                velocity_elasticity=velocity_elasticity,
-            )
         results[horizon] = history
     return results
 
@@ -1389,6 +1301,13 @@ def ensure_horizon_plan(store, m, horizon: str, now_ms: int,
     active = store.qf_horizon_plan(horizon, open_ms)
     if active is None or str(active.get("status") or "").upper() == "SUPERSEDED":
         raise RuntimeError(f"Could not persist an active {horizon} horizon plan.")
+    wall_now_ms = time.time_ns() // 1_000_000
+    persisted_ms = (wall_now_ms if abs(wall_now_ms - int(now_ms)) <= 60_000
+                    else int(now_ms))
+    write_lag_ms = max(0, int(persisted_ms) - int(open_ms))
+    log_method = log.info if write_lag_ms < 10_000 else log.warning
+    log_method("QF %s active plan persisted write_lag_ms=%d applied=false",
+               horizon, write_lag_ms)
     return active
 
 
@@ -1452,7 +1371,9 @@ def _queue_double_invalidation_reanchor_alert(store, row: dict, now_ms: int) -> 
 
 def _recover_double_invalidated_plan(store, m, row: dict, postmortem: dict,
                                      now_ms: int, daily_plan: dict | None) -> dict:
-    """Audit the failed version, then persist an idempotent remaining-window recalibration."""
+    """Keep double-invalidated plans closed while automatic self-repair is disabled."""
+    if not calibration_writes_enabled():
+        return row
     from core import qf_horizons
 
     horizon = str(row["horizon"])
@@ -1551,7 +1472,7 @@ def _recover_double_invalidated_plan(store, m, row: dict, postmortem: dict,
 def recalibrate_horizon_anchors_once(store, m, now_ms: int,
                                      daily_plan: dict | None = None,
                                      *, force: bool = False) -> dict:
-    """Create new, versioned active anchors for the current 1h/4h/1d windows on explicit force."""
+    """Create fresh versioned rows for all five independent horizons on explicit force."""
     if not force:
         raise RuntimeError("QF anchors are immutable unless an explicit forced recalibration is requested.")
     from core.framework_lock import require_unlocked
@@ -1564,21 +1485,11 @@ def recalibrate_horizon_anchors_once(store, m, now_ms: int,
     from core import qf_horizons
 
     m = qf_horizons.sanitize_spot_tick(m, now_ms)
-    existing = {}
-    for horizon in ("1M", "1w"):
-        window_open, _ = qf_horizons.window_bounds(horizon, now_ms)
-        row = store.qf_horizon_plan(horizon, window_open)
-        if row is not None and (row.get("payload") or {}).get("available"):
-            existing[horizon] = {
-                **(row.get("payload") or {}),
-                "plan_status": row.get("status") or "SCENARIO A ACTIVE",
-            }
-
     bundle = qf_horizons.build_horizon_bundle(
-        m, now_ms, daily_plan=daily_plan, existing_horizons=existing, store=store)
+        m, now_ms, daily_plan=daily_plan, existing_horizons={}, store=store)
     frames = getattr(getattr(m, "spot", None), "frames", {}) or {}
     updated = {}
-    for horizon in ("1d", "4h", "1h"):
+    for horizon in ("1M", "1w", "1d", "4h", "1h"):
         window_open, window_close = qf_horizons.window_bounds(horizon, now_ms)
         payload = bundle.get(horizon) or {}
         if not payload.get("available"):
@@ -1606,6 +1517,10 @@ def recalibrate_horizon_anchors_once(store, m, now_ms: int,
             raise RuntimeError(f"Could not persist the recalibrated {horizon} plan.")
         store.supersede_qf_horizon_plan_versions(horizon, window_open, version)
         updated[horizon] = {"id": plan_id, "version": version}
+        write_lag_ms = max(0, int(now_ms) - int(window_open))
+        log_method = log.info if write_lag_ms < 10_000 else log.warning
+        log_method("QF %s refreshed plan write_lag_ms=%d applied=false",
+                   horizon, write_lag_ms)
 
     if hasattr(store, "sync"):
         store.sync()
@@ -1613,7 +1528,9 @@ def recalibrate_horizon_anchors_once(store, m, now_ms: int,
         window_open, _ = qf_horizons.window_bounds(horizon, now_ms)
         active = store.qf_horizon_plan(horizon, window_open)
         if (active is None or int(active.get("id") or 0) != int(expected["id"])
-                or int(active.get("version") or -1) != int(expected["version"])
+                or int(active.get("version")
+                       if active.get("version") is not None else -1)
+                != int(expected["version"])
                 or str(active.get("status") or "").upper() != "SCENARIO A ACTIVE"
                 or not int(active.get("window_open_ms") or 0) <= int(now_ms)
                 < int(active.get("window_close_ms") or 0)):
@@ -1645,9 +1562,7 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
     status = str(row.get("status") or "SCENARIO A ACTIVE").upper()
     if status.startswith("DOUBLE INVALIDATION") or (
             status == "INVALIDATED" and (row.get("outcome") or {}).get("double_invalidated")):
-        recovered = _recover_double_invalidated_plan(
-            store, m, row, row.get("outcome") or {}, now_ms, daily_plan)
-        return recovered, recovered.get("status")
+        return row, "INVALIDATED"
     if status in ("SCENARIO B TARGET HIT", "CLOSED", "GRADED", "SUPERSEDED",
                   "STAND ASIDE", "RECALIBRATION CAP REACHED", "WINDOW CLOSING"):
         return row, None
@@ -1660,6 +1575,7 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
         "4h": 14_400_000, "1d": 86_400_000,
     }[candle_tf]
     candles = (getattr(getattr(m, "spot", None), "frames", None) or {}).get(candle_tf)
+    frames = getattr(getattr(m, "spot", None), "frames", None) or {}
     observed = None
     closed_observed = None
     if candles is not None and not candles.empty:
@@ -1677,21 +1593,14 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
         ]
 
     def first_close_breach(levels: dict, earliest_ms: int | None = None):
-        observations = closed_observed
-        if observations is not None and earliest_ms is not None:
-            observations = observations[
-                observations["timestamp"].astype("int64") >= int(earliest_ms)]
-        if observations is None or observations.empty:
-            return None
-        below = levels.get("below")
-        above = levels.get("above")
-        for _, candle in observations.iterrows():
-            close_price = float(candle["close"])
-            if below is not None and close_price <= float(below):
-                return (int(candle["timestamp"]) + candle_ms, close_price, "below", float(below))
-            if above is not None and close_price >= float(above):
-                return (int(candle["timestamp"]) + candle_ms, close_price, "above", float(above))
-        return None
+        from core import qf_invalidation
+
+        evaluation = qf_invalidation.evaluate(
+            horizon, levels, frames,
+            max(int(row["window_open_ms"]), int(row.get("created_ms") or 0),
+                int(earliest_ms or 0)),
+            int(now_ms), int(row["window_close_ms"]))
+        return evaluation if evaluation["breached"] else None
 
     def first_wick_warning(levels: dict, earliest_ms: int | None = None):
         observations = observed
@@ -1757,7 +1666,10 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
     if status in ("SCENARIO A ACTIVE", "SCENARIO A TARGET HIT"):
         a_breach = first_close_breach(invalidation_a)
         if a_breach is not None:
-            a_breach_ms, a_breach_price, a_breach_side, a_breach_level = a_breach
+            a_breach_ms = a_breach["close_ms"]
+            a_breach_price = a_breach["close"]
+            a_breach_side = a_breach["side"]
+            a_breach_level = a_breach["level"]
             prior_outcome = row.get("outcome") or {}
             store.update_qf_horizon_plan(
                 row["id"], "SCENARIO B ACTIVE", now_ms,
@@ -1765,6 +1677,10 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
                  "scenario_a_breach_ms": a_breach_ms,
                  "scenario_a_breach_price": a_breach_price,
                  "scenario_a_breach_level": {a_breach_side: a_breach_level},
+                 "invalidation_breach_basis": a_breach["basis"],
+                 "invalidation_close_price": a_breach_price,
+                 "invalidation_close_ms": a_breach_ms,
+                 "invalidation_wick_touched": a_breach["wick_touched"],
                  "invalidation_a_breached": True,
                  "scenario_a_hit": False,
                  "target_hit": False,
@@ -1783,7 +1699,8 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
                     row["id"], status, now_ms,
                     {"scenario_a_wick_warning_ms": warning_ms,
                      "scenario_a_wick_warning_price": warning_price,
-                     "scenario_a_wick_warning_level": {warning_side: warning_level}})
+                     "scenario_a_wick_warning_level": {warning_side: warning_level},
+                     "invalidation_wick_touched": True})
                 row = store.qf_horizon_plan(horizon, row["window_open_ms"]) or row
     else:
         invalidated = None
@@ -1802,7 +1719,10 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
     if status == "SCENARIO B ACTIVE":
         b_breach = first_close_breach(invalidation_b, scenario_b_activation)
         if b_breach is not None:
-            b_breach_ms, b_breach_price, b_breach_side, b_breach_level = b_breach
+            b_breach_ms = b_breach["close_ms"]
+            b_breach_price = b_breach["close"]
+            b_breach_side = b_breach["side"]
+            b_breach_level = b_breach["level"]
         else:
             warning = first_wick_warning(invalidation_b, scenario_b_activation)
             prior_outcome = row.get("outcome") or {}
@@ -1812,7 +1732,8 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
                     row["id"], status, now_ms,
                     {"scenario_b_wick_warning_ms": warning_ms,
                      "scenario_b_wick_warning_price": warning_price,
-                     "scenario_b_wick_warning_level": {warning_side: warning_level}})
+                     "scenario_b_wick_warning_level": {warning_side: warning_level},
+                     "invalidation_wick_touched": True})
                 row = store.qf_horizon_plan(horizon, row["window_open_ms"]) or row
             b_breach_ms = None
         if b_breach is not None:
@@ -1836,6 +1757,15 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
                 "scenario_b_breach_ms": b_breach_ms,
                 "scenario_b_breach_price": b_breach_price,
                 "scenario_b_breach_level": {b_breach_side: b_breach_level},
+                "invalidation_a_breached": True,
+                "invalidation_b_breached": True,
+                "invalidation_breach_basis": b_breach["basis"],
+                "invalidation_close_price": b_breach_price,
+                "invalidation_close_ms": b_breach_ms,
+                "invalidation_b_breach_basis": b_breach["basis"],
+                "invalidation_b_close_price": b_breach_price,
+                "invalidation_b_close_ms": b_breach_ms,
+                "invalidation_wick_touched": b_breach["wick_touched"],
                 "breach_timestamps": {
                     "scenario_a": prior_outcome.get("scenario_a_breach_ms")
                     or prior_outcome.get("scenario_b_activated_ms"),
@@ -1852,10 +1782,11 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
             audit = qf_audit_team.rectify(
                 store, horizon, payload, outcome, "DOUBLE INVALIDATION — DRAWING BOARD", now_ms)
             outcome.update(audit)
-            failed_row = store.qf_horizon_plan(horizon, row["window_open_ms"]) or row
-            recovered = _recover_double_invalidated_plan(
-                store, m, failed_row, outcome, now_ms, daily_plan)
-            return recovered, recovered.get("status")
+            store.update_qf_horizon_plan(
+                row["id"], "INVALIDATED", b_breach_ms, outcome, score=True)
+            invalidated_row = store.qf_horizon_plan(
+                horizon, row["window_open_ms"]) or row
+            return invalidated_row, "INVALIDATED"
 
     if status == "SCENARIO B ACTIVE":
         b_target = payload.get("scenario_b_target") or (
@@ -1938,7 +1869,7 @@ def persist_and_grade(store, m, now_ms: int, daily_plan: dict | None = None) -> 
     frames = getattr(getattr(m, "spot", None), "frames", {}) or {}
     daily_graded = []
     for row in store.qf_due(now_ms):
-        outcome = qf.score_plan(row["payload"], frames.get("1h"), row.get("closed_ms"))
+        outcome = qf.score_plan(row["payload"], frames, row.get("closed_ms"))
         if outcome is not None and store.score_qf_plan(row["id"], outcome, now_ms):
             daily_graded.append(row["id"])
             if outcome.get("scored"):

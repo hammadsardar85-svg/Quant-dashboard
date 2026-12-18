@@ -181,7 +181,7 @@ def main(argv=None) -> int:
             log.exception("pass failed")
         if args.once or _stop:
             return 0
-        # start each pass on the minute: a 4h close is caught in its first minute, not its fifth
+        # Minute-aligned passes catch horizon openings promptly; ensure_horizon_plan logs actual write lag.
         time.sleep(max(1.0, PASS_EVERY_S - time.time() % PASS_EVERY_S))
         if _stop:
             return 0

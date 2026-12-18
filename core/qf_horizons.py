@@ -80,25 +80,8 @@ FACTOR_WEIGHTS = {
 
 
 def reset_qf_calibration_state(store, now_ms: int | None = None) -> dict[str, dict]:
-    """Reset every persisted horizon calibration to neutral without deleting audit history."""
-    if store is None or not hasattr(store, "put_qf_calibration_state"):
-        raise ValueError("A writable store is required to reset Quant Forecast calibration.")
-    updated_ms = int(now_ms if now_ms is not None else time.time_ns() // 1_000_000)
-    neutral_factors = {name: 1.0 for name in FACTOR_WEIGHTS}
-    summary = "Manual neutral reset; stale audit overrides cleared (audit history retained)"
-    reset = {}
-    for horizon in HORIZONS:
-        store.put_qf_calibration_state(
-            horizon, dict(neutral_factors), 1.0, 0.0, updated_ms, summary,
-            velocity_elasticity=1.0,
-        )
-        reset[horizon] = {
-            "factor_multipliers": dict(neutral_factors),
-            "sigma_multiplier": 1.0,
-            "drift_bias_adjustment": 0.0,
-            "velocity_elasticity": 1.0,
-        }
-    return reset
+    """Reject resets so frozen calibration values cannot be erased by a worker path."""
+    raise PermissionError("Quant Forecast calibration is frozen by audit-only policy.")
 
 
 def load_daily_plan_window(store, now_ms: int) -> tuple[int, list[dict], dict | None]:
@@ -716,38 +699,7 @@ def _nearest_locked_parent(horizon: str,
     return None
 
 
-def _in_htf_reversal_zone(parent: dict, price: float) -> bool:
-    candidates = []
-    for key in ("reversal_zones", "exhaustion_zones"):
-        zones = parent.get(key) or []
-        candidates.extend(zones.values() if isinstance(zones, dict) else zones)
-    structure = parent.get("structural_zones") or {}
-    candidates.extend(
-        structure.get(key) for key in ("support", "resistance")
-        if isinstance(structure.get(key), dict)
-    )
-    for candidate in candidates:
-        if not isinstance(candidate, dict):
-            continue
-        try:
-            low, high = float(candidate["low"]), float(candidate["high"])
-        except (KeyError, TypeError, ValueError, OverflowError):
-            continue
-        if math.isfinite(low) and math.isfinite(high) and low <= price <= high:
-            return True
-    return False
 
-
-def _parent_invalidation(parent: dict, direction: str) -> float | None:
-    active = parent.get("active_scenario_view") or {}
-    levels = (active.get("invalidation") or parent.get("invalidation_a")
-              or parent.get("invalidation") or {})
-    side = "above" if direction == "bearish" else "below"
-    try:
-        value = float(levels.get(side))
-    except (AttributeError, TypeError, ValueError, OverflowError):
-        return None
-    return value if math.isfinite(value) else None
 
 
 def _continuous_alignment_score(velocity_side: str, iv_skew: float | None,
@@ -1640,11 +1592,6 @@ def active_scenario_view(sim: dict, status: str,
                        or sim.get("exact_target_time_ms")
                        or scenario_a_close.get("t_ms")
                        or stored_close.get("t_ms"))
-        bridge = _locked_higher_tf_bridge(
-            sim, direction.lower(),
-            float(target_price) if target_price is not None else None,
-            higher_tf_context,
-        )
         candles = json_safe_copy(
             scenario_a.get("projected_candles") or sim.get("projected_candles") or [])
         high = scenario_a.get("projected_high") or sim.get("projected_high") or {}
@@ -1687,22 +1634,17 @@ def active_scenario_view(sim: dict, status: str,
                 scenario_a.get("band997_high") or sim.get("band997_high") or []),
             "band997_low": json_safe_copy(
                 scenario_a.get("band997_low") or sim.get("band997_low") or []),
-            "higher_tf_bridge": bridge,
+            "higher_tf_bridge": {},
         }
 
     scenario_b = sim.get("scenario_b_plan") or {}
-    raw_target = sim.get("scenario_b_target") or scenario_b.get("target") or {}
+    raw_target = scenario_b.get("target") or {}
     target = (json_safe_copy(raw_target) if isinstance(raw_target, dict)
               else {"price": raw_target})
     invalidation = json_safe_copy(
         scenario_b.get("invalidation_b") or sim.get("invalidation_b") or {})
     direction = str(scenario_b.get("direction") or "RANGE").upper()
     target_price = target.get("price")
-    bridge = _locked_higher_tf_bridge(
-        sim, direction.lower(),
-        float(target_price) if target_price is not None else None,
-        higher_tf_context,
-    )
     zones = scenario_b.get("trade_zone") or scenario_b.get("reversal_zone")
     if not isinstance(zones, dict) and target_price is not None:
         target_price = float(target_price)
@@ -1733,9 +1675,12 @@ def active_scenario_view(sim: dict, status: str,
         close_ms = int(candles[-1].get("end_ms") or candles[-1].get("timestamp_ms") or 0)
         projected_close = {"price": round(float(expected_close), 2), "t_ms": close_ms}
     else:
-        projected_high = json_safe_copy(sim.get("projected_high") or {})
-        projected_low = json_safe_copy(sim.get("projected_low") or {})
-        projected_close = {"price": expected_close, "t_ms": target.get("t_ms")}
+        b_close = float(expected_close if expected_close is not None else target_price or origin or 0.0)
+        b_points = [float(value) for value in (origin, target_price, b_close)
+                    if value is not None]
+        projected_high = {"price": max(b_points)} if b_points else {}
+        projected_low = {"price": min(b_points)} if b_points else {}
+        projected_close = {"price": b_close, "t_ms": target.get("t_ms")}
     projection_origin = (
         float(candles[0]["open"]) if candles else
         float(sim.get("current_price") or sim.get("live_origin") or origin or 0.0))
@@ -1754,7 +1699,7 @@ def active_scenario_view(sim: dict, status: str,
             "expected_close": expected_close,
         },
         "expected_close": expected_close,
-        "higher_tf_bridge": bridge,
+        "higher_tf_bridge": {},
         "projected_candles": candles,
         "step_breakdown": steps,
         "projected_high": projected_high,
@@ -2055,64 +2000,18 @@ def _sync_aligned_projection(sim: dict) -> None:
 
 
 def _align_live_horizon_bundle(bundle: dict[str, dict], now_ms: int) -> None:
-    daily = bundle.get("1d") or {}
-    four_hour = bundle.get("4h") or {}
-    hourly = bundle.get("1h") or {}
-    if daily.get("available") and four_hour.get("available"):
-        four_open, four_close = window_bounds("4h", now_ms)
-        daily_parent = next((
-            candle for candle in (daily.get("projected_candles") or [])
-            if int(candle.get("timestamp_ms") or 0) <= four_open
-            and int(candle.get("end_ms") or 0) >= four_close
-        ), None)
-        if daily_parent is not None:
-            child_candles = []
-            for candle in four_hour.get("projected_candles") or []:
-                end_ms = int(candle.get("end_ms") or candle.get("timestamp_ms") or 0)
-                if four_open < end_ms <= four_close:
-                    child_candles.append(candle)
-            expected_count = (four_close - four_open) // HORIZONS["4h"].projected_candle_ms
-            if len(child_candles) == expected_count \
-                    and _rescale_candles_to_envelope(child_candles, daily_parent):
-                _sync_aligned_projection(four_hour)
-
-    if not (four_hour.get("available") and hourly.get("available")):
-        return
-    hour_open, hour_close = window_bounds("1h", now_ms)
-    hourly_parent = next((
-        candle for candle in (four_hour.get("projected_candles") or [])
-        if int(candle.get("end_ms") or candle.get("timestamp_ms") or 0) >= hour_close
-        and (int(candle.get("end_ms") or candle.get("timestamp_ms") or 0)
-             - HORIZONS["4h"].projected_candle_ms) <= hour_open
-    ), None)
-    if hourly_parent is None:
-        return
-    child_candles = []
-    for candle in hourly.get("projected_candles") or []:
-        end_ms = int(candle.get("end_ms") or candle.get("timestamp_ms") or 0)
-        if hour_open < end_ms <= hour_close:
-            child_candles.append(candle)
-    expected_count = (hour_close - hour_open) // HORIZONS["1h"].projected_candle_ms
-    if len(child_candles) == expected_count \
-            and _rescale_candles_to_envelope(child_candles, hourly_parent):
-        _sync_aligned_projection(hourly)
+    return
 
 
 def align_live_horizon_bundle(bundle: dict[str, dict], now_ms: int) -> dict[str, dict]:
-    """Return a display copy with nested live-window OHLC envelopes reconciled."""
+    """Return a display copy without reconciling one horizon to another."""
     aligned = json_safe_copy(bundle)
-    _align_live_horizon_bundle(aligned, now_ms)
-    parent_order = {
-        "1M": (), "1w": ("1M",), "1d": ("1w", "1M"),
-        "4h": ("1d", "1w", "1M"),
-        "1h": ("4h", "1d", "1w", "1M"),
-    }
     for horizon, sim in aligned.items():
         if not sim.get("available"):
             continue
         apply_active_scenario(
             sim, str(sim.get("plan_status") or sim.get("status") or "SCENARIO A ACTIVE"),
-            {name: aligned[name] for name in parent_order.get(horizon, ()) if name in aligned})
+            {})
     return aligned
 
 
@@ -2544,19 +2443,14 @@ def build_horizon_bundle(m, now_ms: int, daily_plan: dict | None = None,
                          existing_horizons: dict[str, dict] | None = None,
                          store=None,
                          continuation_horizons: set[str] | None = None) -> dict[str, dict]:
-    """Build the five QF horizons in high-to-low order so lower views inherit locked parent bias."""
+    """Build five independent QF horizons; cross-horizon data is descriptive only."""
     bundle: dict[str, dict] = {}
     newly_built: set[str] = set()
     locked_horizons: set[str] = set()
     continuations = set(continuation_horizons or ())
-    parent_order = {
-        "1M": (), "1w": ("1M",), "1d": ("1w", "1M"),
-        "4h": ("1d", "1w", "1M"),
-        "1h": ("4h", "1d", "1w", "1M"),
-    }
     for horizon in ("1M", "1w", "1d", "4h", "1h"):
         existing = (existing_horizons or {}).get(horizon)
-        context = {key: bundle[key] for key in parent_order[horizon] if key in bundle}
+        context = {}
         if existing and existing.get("window_open_ms") is not None \
                 and existing.get("window_close_ms") is not None:
             expected_open, expected_close = window_bounds(horizon, now_ms)
@@ -2596,11 +2490,8 @@ def build_horizon_bundle(m, now_ms: int, daily_plan: dict | None = None,
     for horizon, sim in bundle.items():
         if horizon in locked_horizons:
             continue
-        higher = {name: bundle[name] for name in parent_order[horizon] if name in bundle}
-        alignment, scale = _higher_tf_alignment(
-            horizon, float(sim.get("net_drift") or 0.0), higher)
-        sim["higher_tf_alignment"] = alignment
-        sim["higher_tf_drift_scale"] = scale
+        sim["higher_tf_alignment"] = "Independent horizon; no higher-timeframe input"
+        sim["higher_tf_drift_scale"] = 1.0
         candles = sim.get("projected_candles") or []
         if candles and not sim.get("continuation"):
             new_times = _anchor_projected_candle_times(horizon, candles, now_ms)
@@ -2655,7 +2546,7 @@ def build_horizon_bundle(m, now_ms: int, daily_plan: dict | None = None,
                 sim["live_origin_price"] = round(float(spot), 2)
         apply_active_scenario(
             sim, str(sim.get("plan_status") or sim.get("status") or "SCENARIO A ACTIVE"),
-            {name: bundle[name] for name in parent_order[horizon] if name in bundle})
+            {})
     return bundle
 
 
@@ -2918,38 +2809,17 @@ def build_daily_decision(bundle: dict[str, dict], market, store,
 def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
                   higher_tf_context: dict[str, dict] | None = None, store=None,
                   continuation: bool = False) -> dict:
-    """Build one horizon with the same Monte Carlo engine and top-down context."""
+    """Build one horizon independently with the shared Monte Carlo engine."""
     if horizon not in HORIZONS:
         raise KeyError(f"unknown horizon {horizon}")
     m = sanitize_spot_tick(m, now_ms)
+    higher_tf_context = {}
     if not has_perp_market_data(m):
         return {
             "available": False,
             "horizon": horizon,
             "reason": "Quant Forecast requires Gate.io BTC_USDT perpetual candles and price.",
         }
-    if horizon == "1h" and not (higher_tf_context or {}).get("4h", {}).get("available"):
-        context = dict(higher_tf_context or {})
-        context["4h"] = build_horizon(
-            "4h", m, now_ms, daily_plan=daily_plan,
-            higher_tf_context=context, store=store)
-        higher_tf_context = context
-    if horizon == "4h":
-        context = dict(higher_tf_context or {})
-        for parent, ancestors in (
-                ("1M", ()),
-                ("1w", ("1M",)),
-                ("1d", ("1w", "1M"))):
-            if (context.get(parent) or {}).get("available"):
-                continue
-            parent_context = {
-                name: context[name] for name in ancestors
-                if (context.get(name) or {}).get("available")
-            }
-            context[parent] = build_horizon(
-                parent, m, now_ms, daily_plan=daily_plan,
-                higher_tf_context=parent_context, store=store)
-        higher_tf_context = context
     from core.qf_selfaudit import (
         effective_sigma_calibration,
         get_calibrated_sigma_multiplier,
@@ -3007,12 +2877,6 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         top_down_velocity[f"{label}_velocity_expansion_factor"] = float(
             parent.get("velocity_expansion_factor") or 1.0)
         top_down_velocity[f"{label}_velocity_weight"] = parent_weight
-        top_down_velocity[f"{label}_directional_lock"] = (
-            parent.get("directional_lock")
-            or parent.get("directional_regime")
-            or parent.get("velocity_side")
-        )
-
     if iv_ann is not None:
         iv_bar_var = iv_ann ** 2 / ((365 * DAY_MS) / spec.projected_candle_ms)
         sigmas = [
@@ -3103,14 +2967,9 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     htf_clamp_adjustment = 0.0
     velocity_drift_adjustment = 0.0
     strong_consensus_override = False
-    alignment, drift_scale = _higher_tf_alignment(horizon, net_score, higher_tf_context)
-    directional_lock_exempt = bool(
-        locked_parent and _in_htf_reversal_zone(parent_payload, spot))
-    if locked_parent and not directional_lock_exempt:
-        locked_direction = locked_parent[2]
-        locked_magnitude = max(abs(net_score), DIRECTION_DEADBAND + 0.001)
-        locked_magnitude = _clip(locked_magnitude, DIRECTION_DEADBAND + 0.001, 1.0)
-        net_score = locked_magnitude if locked_direction == "bullish" else -locked_magnitude
+    alignment, drift_scale = "Independent horizon; no higher-timeframe input", 1.0
+    raw_net_score = net_score
+    locked_net_score = raw_net_score
     regime = _direction_from_drift(net_score)
     primary_side = "UP" if regime == "bullish" else "DOWN" if regime == "bearish" else "NEUTRAL"
     drift = np.zeros(len(sigmas))
@@ -3500,8 +3359,8 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         "htf_clamp_weight": drift_scale,
         "calibration_drift_bias": drift_bias_adjustment,
         "locked_parent_horizon": locked_parent[0] if locked_parent else None,
-        "directional_lock": locked_parent[2] if locked_parent else None,
-        "directional_lock_exempt": directional_lock_exempt,
+        "directional_lock": None,
+        "directional_lock_exempt": False,
         "sigma_calibration_multiplier": calibration_multiplier,
         "historical_sigma_multiplier": float(live_calibration["sigma_multiplier"]),
         "effective_sigma_mult": calibration_multiplier,
@@ -3570,6 +3429,9 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
         "higher_tf_drift_scale": drift_scale,
         "factor_attribution": {
             "net_score": round(net_score, 3),
+            "raw_net_score": round(raw_net_score, 3),
+            "locked_net_score": round(locked_net_score, 3),
+            "lock_action": "disabled",
             "regime": regime,
             "weights": {
                 name: float(factor.get("weight", FACTOR_WEIGHTS.get(name, 0.0)))
@@ -3595,19 +3457,6 @@ def build_horizon(horizon: str, m, now_ms: int, daily_plan: dict | None = None,
     _sync_horizon_outputs(result)
     _enforce_projected_wicks(result.get("projected_candles") or [])
     _sync_horizon_outputs(result)
-    if locked_parent and not directional_lock_exempt:
-        parent_level = _parent_invalidation(parent_payload, locked_parent[2])
-        if parent_level is not None:
-            if locked_parent[2] == "bearish" and result["invalidation"].get("above") is not None:
-                result["invalidation"]["above"] = (
-                    math.floor(min(float(result["invalidation"]["above"]), parent_level) * 100)
-                    / 100
-                )
-            elif locked_parent[2] == "bullish" and result["invalidation"].get("below") is not None:
-                result["invalidation"]["below"] = (
-                    math.ceil(max(float(result["invalidation"]["below"]), parent_level) * 100)
-                    / 100
-                )
     if horizon == "1h":
         if primary_side == "UP" and result["invalidation"].get("below") is not None:
             result["invalidation"]["below"] = round(min(

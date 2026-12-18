@@ -315,8 +315,12 @@ def build_plan(h1: pd.DataFrame, now_ms: int, end_ms: int, price: float, *, vers
     hour0 = now_ms - now_ms % HOUR_MS
     n = max(1, math.ceil((end_ms - hour0) / HOUR_MS))
     times = [min(hour0 + (k + 1) * HOUR_MS, end_ms) for k in range(n)]
+    from core.qf_policy import LEGACY_SIGMA_CALIBRATION_APPLY
+
     cal = calibration(closed, now_ms)
-    sigmas = [s * cal["scale"] for s in garch.hour_sigmas(fit, profile, hour0, n)]
+    cal["applied"] = LEGACY_SIGMA_CALIBRATION_APPLY
+    legacy_sigma_scale = cal["scale"] if LEGACY_SIGMA_CALIBRATION_APPLY else 1.0
+    sigmas = [s * legacy_sigma_scale for s in garch.hour_sigmas(fit, profile, hour0, n)]
     full_sigmas = list(sigmas)                                               # whole hours, for the 15m caution test
     sigmas[0] *= math.sqrt(max((times[0] - now_ms) / HOUR_MS, 1 / 60))     # what is left of this hour
     mults = [profile[int((hour0 + k * HOUR_MS) // HOUR_MS % 24)] for k in range(n)]
@@ -597,32 +601,29 @@ def directive(plan: dict, at) -> str:
 
 # ---------- invalidation, read from the candles ----------
 
-def invalidation_hit(plan: dict, h1: pd.DataFrame, now_ms: int) -> dict | None:
-    """The first decisive breach of the plan's whole-day invalidation level since it was made; None while it
-    holds. The level is the day's (fixed at session open); "decisively breached by sustained price action"
-    (Hammad, message 5) is made exact here, in two tests on closed hourly candles: a 4-hour candle close
-    beyond the level, or SUSTAINED_CLOSES hourly closes in a row beyond it. One hourly close past the line,
-    however far and whatever the flow behind it, is a wick on the day, and the CAUTION tier covers it: the
-    single-candle tests of messages 5 and 6 (a close an ATR beyond, a half-ATR close with opposing CVD)
-    were retired on 30 Oct, with Hammad, because they voided plans on spikes that came straight back."""
-    inv = plan.get("invalidation") or {}
-    if not inv:
+def _invalidation_evaluation(plan: dict, frames, now_ms: int) -> dict:
+    from core import qf_invalidation
+
+    sources = frames if isinstance(frames, dict) else {"1h": frames}
+    return qf_invalidation.evaluate(
+        "1d", plan.get("invalidation") or {}, sources,
+        int(plan["created_ms"]) - int(plan["created_ms"]) % HOUR_MS,
+        int(now_ms), int(plan["end_ms"]))
+
+
+def invalidation_hit(plan: dict, frames, now_ms: int) -> dict | None:
+    """Apply the shared close-only 1-day QF invalidation rule."""
+    evaluation = _invalidation_evaluation(plan, frames, now_ms)
+    if not evaluation["breached"]:
         return None
-    rows = h1[(h1["timestamp"].astype("int64") >= plan["created_ms"] - plan["created_ms"] % HOUR_MS)
-              & (h1["timestamp"].astype("int64") + HOUR_MS <= min(now_ms, plan["end_ms"]))]
-    run: dict[str, int] = {side: 0 for side in inv}
-    for t, close in zip(rows["timestamp"].astype("int64"), rows["close"].astype(float)):
-        close_ms = int(t) + HOUR_MS
-        if close_ms <= plan["created_ms"]:
-            continue
-        for side, level in inv.items():
-            beyond = close - level if side == "above" else level - close
-            run[side] = run[side] + 1 if beyond > 0 else 0
-            basis = ("4-hour close" if beyond > 0 and close_ms % FOUR_H_MS == 0 else
-                     f"{SUSTAINED_CLOSES} hourly closes in a row" if run[side] >= SUSTAINED_CLOSES else None)
-            if basis:
-                return {"side": side, "level": level, "close": round(close, 2), "close_ms": close_ms, "basis": basis}
-    return None
+    return {
+        "side": evaluation["side"],
+        "level": evaluation["level"],
+        "close": round(evaluation["close"], 2),
+        "close_ms": evaluation["close_ms"],
+        "basis": evaluation["basis"],
+        "invalidation_wick_touched": evaluation["wick_touched"],
+    }
 
 
 # ---------- the dynamic magnitude scaler (Hammad, message 6) ----------
@@ -640,6 +641,10 @@ def magnitude_scale(plan: dict, h1: pd.DataFrame, flow: pd.DataFrame | None, now
     The target moves to the next SCALE_LEVELS level beyond it in the plan's direction (a gamma wall or a
     liquidity cluster); with none, nothing changes. Returns the record of the change - also kept on
     plan["magnitude"] - or None. A plan is scaled at most once a day, so the chart moves one badge once."""
+    from core.qf_policy import MAGNITUDE_SCALER_APPLY
+
+    if not MAGNITUDE_SCALER_APPLY:
+        return None
     if plan.get("regime") not in ("bullish", "bearish") or plan.get("magnitude") or h1 is None or h1.empty:
         return None
     up = plan["regime"] == "bullish"
@@ -690,13 +695,17 @@ def magnitude_scale(plan: dict, h1: pd.DataFrame, flow: pd.DataFrame | None, now
 
 # ---------- scoring ----------
 
-def score_plan(plan: dict, h1: pd.DataFrame, until_ms: int | None = None) -> dict | None:
+def score_plan(plan: dict, candles, until_ms: int | None = None) -> dict | None:
     """How the plan did over its window, from the hourly candles. None until the window has closed on the
     feed; {"scored": False} when more than MISSING_HOURS_TOLERATED of its candles never arrived, so a gap
     in the feed is recorded once instead of retried forever. `until_ms` shortens the window to when the
     plan was replaced, so an invalidated plan is judged on the hours it was live."""
     if plan.get("regime") == "locked" or not plan.get("available"):
         return {"scored": False, "reason": "no forecast to score"}
+    frames = candles if isinstance(candles, dict) else {"1h": candles}
+    h1 = frames.get("1h")
+    if h1 is None:
+        return None
     start = plan["created_ms"] - plan["created_ms"] % HOUR_MS
     end = min(plan["end_ms"], until_ms) if until_ms else plan["end_ms"]
     end = max(end, start + HOUR_MS)
@@ -712,7 +721,8 @@ def score_plan(plan: dict, h1: pd.DataFrame, until_ms: int | None = None) -> dic
     hi_t = int(rows["timestamp"].iloc[i_hi]) + HOUR_MS // 2
     lo_t = int(rows["timestamp"].iloc[i_lo]) + HOUR_MS // 2
     close = float(rows["close"].iloc[-1])
-    inv = invalidation_hit(plan, h1, end)
+    invalidation_evaluation = _invalidation_evaluation(plan, frames, end)
+    inv = invalidation_hit(plan, frames, end)
     regime = plan["regime"]
     direction = (close > plan["origin"] if regime == "bullish" else close < plan["origin"] if regime == "bearish"
                  else inv is None)
@@ -726,6 +736,12 @@ def score_plan(plan: dict, h1: pd.DataFrame, until_ms: int | None = None) -> dic
            "high_hit": abs(high - ph["price"]) <= tol, "low_hit": abs(low - pl["price"]) <= tol,
            "high_time_hit": abs(hi_t - ph["t_ms"]) <= TIME_TOL_MS, "low_time_hit": abs(lo_t - pl["t_ms"]) <= TIME_TOL_MS,
            "band_held": bool(last and last["band_low"] <= close <= last["band_high"])}
+    out["invalidation_a_breached"] = inv is not None
+    out["invalidation_wick_touched"] = invalidation_evaluation["wick_touched"]
+    out["invalidation_a_breached"] = invalidation_evaluation["breached"]
+    out["invalidation_breach_basis"] = invalidation_evaluation["basis"]
+    out["invalidation_close_price"] = invalidation_evaluation["close"]
+    out["invalidation_close_ms"] = invalidation_evaluation["close_ms"]
     sh = (plan.get("gravity") or {}).get("shadow")
     if sh:                      # the same tolerance, for the gravity-steered projection that did not go out
         out["shadow_high_hit"] = abs(high - sh["projected_high"]) <= tol

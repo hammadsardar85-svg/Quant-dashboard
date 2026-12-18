@@ -3150,9 +3150,12 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
         summary_sim = qf_horizons.apply_active_scenario(summary_sim, scenario_state)
         active_view = summary_sim.get("active_scenario_view") or {}
     display_view = active_view or {}
-    hi = display_view.get("projected_high") or sim.get("projected_high") or {}
-    lo = display_view.get("projected_low") or sim.get("projected_low") or {}
-    inv = display_view.get("invalidation") or sim.get("invalidation") or {}
+    hi = display_view.get("projected_high") or (
+        {} if scenario_b_active else sim.get("projected_high") or {})
+    lo = display_view.get("projected_low") or (
+        {} if scenario_b_active else sim.get("projected_low") or {})
+    inv = display_view.get("invalidation") or (
+        {} if scenario_b_active else sim.get("invalidation") or {})
     regime = str(sim.get("directional_regime") or "neutral").upper()
     if scenario_b_active:
         regime = str(active_view.get("direction") or "RANGE").upper()

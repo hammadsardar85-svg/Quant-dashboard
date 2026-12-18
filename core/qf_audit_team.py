@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import math
-import os
+from core.qf_policy import (
+    AUTO_CALIBRATION_ENABLED,
+    RECTIFICATION_APPLY_MODE,
+    calibration_writes_enabled,
+    shadow_proposal,
+)
 
-AUTO_RECTIFY_ENABLED = os.getenv(
-    "APPLY_LIVE_RECTIFICATION",
-    os.getenv("QF_AUTO_RECTIFY", "false"),
-).strip().lower() == "true"
+AUTO_RECTIFY_ENABLED = AUTO_CALIBRATION_ENABLED and RECTIFICATION_APPLY_MODE != "audit_only"
 FACTOR_ALPHA = 0.05
 FACTOR_MIN, FACTOR_MAX = 0.50, 1.50
 FACTOR_REGULARIZATION_ALPHA = 0.02
@@ -102,10 +104,7 @@ def _root_cause(payload: dict, outcome: dict, status: str) -> str:
 def rectify(store, horizon: str, payload: dict, outcome: dict,
             status: str, now_ms: int) -> dict:
     """Grade stored factor signals and persist learning only when explicitly unlocked."""
-    from core.framework_lock import calibration_mutations_enabled
-
-    apply_live_rectification = (
-        AUTO_RECTIFY_ENABLED and calibration_mutations_enabled())
+    apply_live_rectification = AUTO_RECTIFY_ENABLED and calibration_writes_enabled()
     root_cause = _root_cause(payload, outcome, status)
     volatility_range_log_ratio = _volatility_range_log_ratio(payload, outcome)
     previous = store.qf_calibration_state(horizon) if store is not None else None
@@ -188,12 +187,6 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
                     and close_level is not None else old_drift)
     if drift_samples < DRIFT_MIN_SAMPLES:
         drift_target = old_drift
-    higher_timeframe_direction = str(
-        payload.get("directional_lock") or payload.get("higher_timeframe_bias") or ""
-    ).lower()
-    if (higher_timeframe_direction == "bearish" and drift_target > 0.0
-            or higher_timeframe_direction == "bullish" and drift_target < 0.0):
-        drift_target = 0.0
     drift_alpha = DRIFT_ALPHA * (
         0.20 if root_cause == "exact_destination_miss" else 1.0)
     new_drift = clamp_calibration(
@@ -313,14 +306,13 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
             rectification_summary,
             velocity_elasticity=new_elasticity,
         )
-    proposed_rectification = {
+    proposed_rectification = shadow_proposal({
         "factor_multipliers": multipliers,
         "sigma_calibration_multiplier": round(new_sigma, 4),
         "drift_bias_adjustment": round(new_drift, 4),
         "velocity_elasticity": round(new_elasticity, 4),
         "htf_clamp_weight": payload.get("htf_clamp_weight"),
-        "applied": apply_live_rectification,
-    }
+    })
     return {
         "root_cause": root_cause,
         "rectification_summary": rectification_summary,
@@ -331,20 +323,9 @@ def rectify(store, horizon: str, payload: dict, outcome: dict,
                    else "misleading" if actual_sign else "not directionally graded")
             for name, signal in factors.items()
         },
-        "factor_multipliers": multipliers,
-        "sigma_calibration_multiplier": round(new_sigma, 4),
-        "drift_bias_adjustment": round(new_drift, 4),
-        "velocity_elasticity": round(new_elasticity, 4),
         "volatility_range_log_ratio": (
             round(volatility_range_log_ratio, 6)
             if volatility_range_log_ratio is not None else None),
-        "volatility_range_severity": (
-            round(math.tanh(volatility_range_log_ratio), 6)
-            if volatility_range_log_ratio is not None else None),
-        "velocity_expansion_factor": payload.get("velocity_expansion_factor"),
-        "htf_clamp_weight": payload.get("htf_clamp_weight"),
-        "effective_sigma_mult": payload.get("effective_sigma_mult"),
-        "align_score": payload.get("align_score"),
         "tail_velocity_capture": {
             "realized_velocity_ratio": round(realized_velocity, 6),
             "projected_tail_excursion": round(projected_tail_excursion, 6),

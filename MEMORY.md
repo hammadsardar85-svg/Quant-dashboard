@@ -170,3 +170,4 @@
   `core/quant_forecast.py`
   `07ad08a2f85a50fcaeceaada0db0c25da7ac1c690e918c1892519bf33a06f222`,
   combined SHA `3bc0072a658be1915dbe3a5ae376ae06640da2e84030d237888bcdfb835eb0c9`.
+- PKT/UI follow-up commit: `75e8755 Make Quant Forecast UI strictly PKT and compact`.

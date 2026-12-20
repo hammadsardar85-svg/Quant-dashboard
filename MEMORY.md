@@ -348,3 +348,51 @@
   `git diff --check` clean; `verify_framework_lock()` passed. Combined lock
   SHA: `d00f0188c1c2011a45eb158051767cf7dc7a192cc7859be7aa97e340b1b80020`.
 - No GARCH/IV/MC math or `qf_policy.py` behavior changed.
+
+## 2026-12-20 19:24 UTC - QF Audit, Coverage Telemetry & Deduplicated Snapshot
+
+- Gate passed: direct Turso connected; `verify_framework_lock()` locked with SHA
+  `d00f0188c1c2011a45eb158051767cf7dc7a192cc7859be7aa97e340b1b80020`.
+  Forecast math, weights, policy, and framework lock were left unchanged.
+- Deduplicated directional results: 1h **16/32 (50.0%)**, 4h **11/17
+  (64.7%)**, 1d **2/5 (40.0%)** after excluding the 2026-09-08 bad-price
+  row, and 1w **1/1 (100%)**. Origin-in-68% band: 1h **26/32**, 4h
+  **14/16**. Keep these audit-only; do not tune weights or bands.
+- Factor review: Open Interest hit rate **31–41%**, Funding **25% on 4h**,
+  and Price Structure **31.2% on 1h**. OI score is
+  `sign(momentum_return) * tanh(oi_change * 100 / 3)`, so falling price plus
+  falling OI scores positive (bullish) despite deleveraging. Funding is
+  contrarian `-tanh(z/2)` over the latest 48 non-null flow rows. 1h Price
+  Structure uses 15m closes with up to 20 bars (~5h), longer than its forecast.
+  Flow inputs have no freshness cutoff; missing/insufficient values remain
+  neutral zero. Historical payloads do not store source timestamps, so stale
+  data cannot be attributed row-by-row from this record.
+- FRED 403 and CoinDesk 429 do not feed any of the nine QF factor scores;
+  QF factors use price/volume, Gate.io BTC_USDT flow, Deribit options/gamma.
+- Empty fields are by design: `directional_lock` is disabled; `gamma_pin_strike`
+  is conditional on a gamma-wall pin; `locked_parent_horizon`,
+  `top_down_velocity_context`, and `daily_velocity_block` are empty under
+  independent horizons; `path_invalidation_warning` is conditional on a path
+  crossing invalidation; `scenario_b` is optional legacy text while the
+  structured plan is `scenario_b_plan`.
+- Live current-row audit after the QF-only backfill: 1h id=98, 4h id=99,
+  1d id=100 are active (one each). Since Dec 14, unscored rows are 1h
+  88/95/98; 4h 86/96/99; 1d 72/80/83/97/100; 1w 71/89/91/93.
+  The current 1w window has four active duplicates (ids 71, 89, 91, 93);
+  current 1M has four active duplicates (ids 21, 90, 92, 94). Do not
+  supersede/delete these without owner approval.
+- Incomplete legacy outcomes: 4h id=6 uses old `close` schema; 4h id=7 and
+  1d id=8 have empty outcomes. The 1d 2026-09-08 bad-price row was excluded
+  from the deduplicated direction result. No Turso cleanup was performed.
+- Current active anchors remain 1h id=98 (origin 46,851.6, target 46,864.02),
+  4h id=99 (46,358.1, 46,383.41), and 1d id=100 (47,055.8, 47,780.11).
+  Their persisted outcomes will be graded only after their windows close.
+- New closed-window outcomes now persist `b68_close_hit`, `b68_orig_hit`,
+  `b95_close_hit`, and `b95_orig_hit` from payload bands; absent/malformed
+  ranges are `null`, and historical Turso outcomes remain untouched.
+- Corrected `/tmp/qf_dedup.py` to compute origin coverage as band containment,
+  keep band denominators independent, report Scenario A hits, and show active
+  duplicates. The updated helper was not executed in this session.
+- No `worker.py --once`, Turso cleanup, push, or framework-lock update.
+  Google VM worker health remains unverified; restart/verify it for ongoing
+  coverage.

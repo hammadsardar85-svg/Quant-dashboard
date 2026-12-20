@@ -4174,6 +4174,37 @@ def test_target_hit_with_held_invalidation_is_a_scenario_a_win():
     assert outcome["status"] == "SCENARIO A TARGET HIT"
 
 
+def test_closed_horizon_outcome_persists_range_coverage_for_close_and_origin():
+    from core.qf_selfaudit import grade_horizon_forecast
+
+    opened, closed = 10 * HOUR, 14 * HOUR
+    frame = pd.DataFrame({
+        "timestamp": [opened + index * HOUR for index in range(4)],
+        "open": [100.0, 101.0, 103.0, 104.0],
+        "high": [102.0, 104.0, 106.0, 105.0],
+        "low": [99.0, 94.0, 102.0, 103.0],
+        "close": [101.0, 103.0, 104.0, 104.0],
+    })
+    payload = {
+        "origin": 100.0, "directional_regime": "bullish",
+        "projected_high": {"price": 105.0}, "projected_low": {"price": 90.0},
+        "exact_target_price": 105.0, "projected_close": {"price": 104.0},
+        "range_68": [103.0, 104.0], "range_95": [95.0, 102.0],
+        "invalidation": {"below": 80.0},
+    }
+
+    outcome = grade_horizon_forecast({
+        "horizon": "4h", "window_open_ms": opened,
+        "window_close_ms": closed, "payload": payload,
+    }, _grading_frames("4h", frame, HOUR))
+
+    assert outcome is not None
+    assert outcome["b68_close_hit"] is True
+    assert outcome["b68_orig_hit"] is False
+    assert outcome["b95_close_hit"] is False
+    assert outcome["b95_orig_hit"] is True
+
+
 def test_exact_directional_target_touch_is_scenario_a_hit_without_extra_confirmation():
     from core.qf_selfaudit import grade_horizon_forecast
 

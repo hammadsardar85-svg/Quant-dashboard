@@ -423,3 +423,123 @@
 - Deduplicated direction scores: 1h 16/32, 4h 11/17, 1d 2/5, 1w 1/1.
   Remaining external blocker: `quant-worker.service` on the Google VM needs
   operator health-check/restart; ongoing writes are not verified.
+
+## 2026-12-20 20:43 UTC / 2026-12-21 01:43 PKT - Deduped QF Snapshot
+
+### 1. Mission & Fixed-Math Contract
+- Goal: anchored BTC QF (1h/4h/1d/1w/1M), strict A->B, 9 factors.
+- Rules: no MCP, no UI edits, no auto-recal, no secrets in logs.
+
+### 2. Accuracy Targets vs Deduped Live Turso
+- Dir target: 58-65%. 4h meets (64.7%, n=17); 1h/1d below; 1w n=1.
+- B68/B95: width healthy when origin-centered; proj-ctr shifts low.
+
+### 3. Environment & Lock State
+- Repo: 0ea6d16; backend: live Turso (Store(direct=True), ~/.qf_env).
+- Lock: d00f0188c1c2011a45eb158051767cf7dc7a192cc7859be7aa97e340b1b80020
+- Env keys (names only): DISCORD, GEMINI, TURSO, PAPU_* (no GCP/VM).
+- VM check: gcloud not installed; /opt/quant missing; no systemd.
+
+### 4. Milestones Completed
+- /tmp/qf_dedup.py ran cleanly on live Turso (all 4 scored TFs).
+- Deleted 8 wrap-junk files; git status shows only M MEMORY.md.
+- Locked math, weights, and UI left completely unchanged.
+
+### 5. Deduped Audit Snapshot (from /tmp/qf_dedup.py)
+- 1h (raw=35 uniq=32): DIR 16/32 (50.0%)
+  b68_p=14/32 b68_o=26/32 b95_p=28/32 b95_o=31/32
+  weak: PS 31.2% OI 40.6% Fund 40.6% | strong: Mom 65.6% Liq 53.1%
+- 4h (raw=23 uniq=18 bad=0): DIR 11/17 (64.7%)
+  b68_p=9/16 b68_o=14/16 b95_p=16/16 b95_o=16/16
+  weak: Fund 25.0% OI 31.2% Liq 43.8% | strong: Mom 68.8%
+- 1d (raw=10 uniq=6 bad_px=1): DIR 2/5 (40.0%)
+  b68_p=1/5 b68_o=3/5 b95_p=4/5 b95_o=5/5
+  weak: Mom 20.0% VA 20.0% | strong: Fund 60.0% PS 60.0%
+- 1w (raw=6 uniq=1): DIR 1/1 (100%) b68/b95 1/1 (n=1 too small)
+- 1M: rows=7 scored=0 cur=7/4 vel=1.0 (unscored in dedup)
+
+### 6. Anomalies, Readiness & Next Actions
+- Anomalies: 1d 09-08 origin mismatch (64297 vs 77598-79444);
+  4x 1d 12-09 dupes; 1w v1-v3 dupes; CAL_TS stuck at 12-14;
+  2 garbled lines in earlier MEMORY.md append (needs tidy-up).
+- Writer silent since 12-18 22:48 UTC (~46h); workflows unverified.
+- Readiness: Display=STALE; Auto=UNVERIFIED; Calib=HOLD (locked).
+- Next: finish repo/workflow check (Sections 1-5), check who writes
+  Turso, tidy 2 garbled MEMORY.md lines, inspect OI/Fund/PS lag.
+
+## 2026-12-20 20:54 UTC / 2026-12-21 01:54 PKT - Master Handover Snapshot
+
+### 1. Mission, Vision & Fixed-Math Contract
+- Vision: high-accuracy anchored BTC Quant Forecast (1h/4h/1d/1w/1M)
+  for reliable price levels and timing (strict A->B, 9 factor pillars).
+- Rules: NO MCP (stalls & burns tokens), NO UI edits, NO auto-recal,
+  NO secret values printed in logs/chat.
+- Handover rule: paste ONLY this latest block into new chats/accounts.
+
+### 2. Target Accuracy Benchmarks (vs Deduped Baseline)
+- Dir target: 58-65% (4h meets at 64.7% n=17; 1h/1d below; 1w n=1).
+- Band goals: b68 ~68%, b95 ~95% (origin-centered width check).
+- Invalidation wick & write-lag ceilings: unverified (log post-fix).
+
+### 3. Verified Environment & Lock State
+- Repo: /workspaces/Quant-dashboard (origin maddymedia123-jpg)
+- Branch/HEAD: main @ 68c450c (prev: aacfe0b, 93cc9d3)
+- Note: uncommitted 20:43 UTC diff had stale SHA 0ea6d16; superseded.
+- Lock SHA (from prior MEMORY.md; confirm via /tmp/qf_stat.py):
+  d00f0188c1c2011a45eb158051767cf7dc7a192cc7859be7aa97e340b1b80020
+- Env keys present (names only): DISCORD_WEBHOOK_URL, GEMINI_API_KEY,
+  TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, PAPU_* (no GCP/VM keys).
+- VM reality: deploy/*.service authored by Ezzam Khan (Oct-Nov 2026)
+  from qaiserquant upstream. Codespace lacks gcloud, /opt/quant, gh.
+- Workflows: tests.yml, papu_cloud.yml (Papu only), auto-sync-main.yml.
+
+### 4. What We Tried, What Failed, Stopgap & Redo Plan
+- Worked:
+  - 93cc9d3: persisted b68/b95 coverage outcomes for future grades.
+  - aacfe0b: fixed origin-centered band audit (no history rewrite).
+  - 20:19 UTC backfill: 1h id=101, 4h id=102 (1d id=100 skipped).
+  - Turso dedup: active keepers 1h=101, 4h=102, 1d=100, 1w=93, 1M=94.
+  - Superseded dupes: 1w ids 71/89/91; 1M ids 21/90/92.
+- Failed / Blocked:
+  - External writer silent since Dec 18 22:48 UTC (no VM access).
+  - MCP tool calls stall chats and burn tokens -> banned for QF work.
+  - Long multi-line terminal pastes wrapped & garbled bash/MEMORY.md.
+  - Copilot tokens ran out -> account switch dropped chat context.
+- Stopgap (NO new VM yet):
+  - Build a QF-only GitHub Actions cron (dry-run first, no alerts,
+    no MCP, writes live Turso via repo secrets). Do NOT run worker.py.
+  - Keep locked formulas untouched while collecting clean samples.
+- Redo / New VM rule: only create a VM if 24/7 book_collector.py is
+  required after the GitHub Actions stopgap is live and verified.
+
+### 5. Latest Audit Snapshot (Baseline from MEMORY.md + 20:43 UTC Diff)
+- Source: live Turso reported by prior /tmp/qf_dedup.py runs.
+  Band source (payload vs persisted outcome flags) & inv: unverified.
+- 1h (raw=35 uniq=32): DIR 16/32 (50.0%) | A-hit 9/32
+  b68 close/orig: 14/32 & 26/32 | b95 close/orig: 28/32 & 31/32
+  weak: PS 31.2%, OI 40.6%, Fund 40.6% | strong: Mom 65.6%, Liq 53.1%
+- 4h (raw=23 uniq=18): DIR 11/17 (64.7%) | A-hit 4/17
+  b68 close/orig: 10/17 & 15/17 (20:43 diff shows 9/16 & 14/16; check!)
+  b95 close/orig: 16/16 & 16/16 (20:43 diff)
+  weak: Fund 25.0%, OI 31.2%, Liq 43.8% | strong: Mom 68.8%
+- 1d (raw=10 uniq=6, 1 bad px): DIR 2/5 (40.0%) | A-hit unverified
+  b68 close/orig: 1/5 & 3/5 | b95 close/orig: 4/5 & 5/5
+  weak: Mom 20.0%, VA 20.0% | strong: Fund 60.0%, PS 60.0%
+- 1w (raw=6 uniq=1): DIR 1/1 (100%, n=1 too small) | b68/b95 1/1
+- 1M: rows=7 scored=0 vel=1.0 (unscored; active keeper id=94)
+- Calibration: CAL_TS stuck at 12-14 (re-verify live state).
+
+### 6. Anomalies, Readiness Verdict & Ordered Next Actions
+- Anomalies: 1d 09-08 origin mismatch (64297 vs 77598-79444);
+  4x 1d 12-09 dupes; 1w v1-v3 dupes; 2 garbled earlier lines;
+  4h b68 discrepancy (10/17 vs 9/16); stale 0ea6d16 in 20:43 diff.
+- Readiness:
+  - Display/DB live: STALE (no verified writes since Dec 18 22:48 UTC)
+  - Hands-off automated: NO (no confirmed active QF writer)
+  - Benchmark-ready/calibrated: HOLD (locked; low post-fix samples)
+- Ordered Next Actions:
+  1. Run /tmp/qf_stat.py (verify lock SHA, Turso backend, last write).
+  2. Commit/push MEMORY.md after verifying clean diff.
+  3. Add QF-only GH Actions rollover stopgap (dry-run first, no alerts).
+  4. Audit OI/Fund/PS lag & 4h b68 9/16 vs 10/17 mismatch (read-only).
+  5. Skip creating a new VM unless GH Actions stopgap falls short.

@@ -4189,7 +4189,7 @@ def test_closed_horizon_outcome_persists_range_coverage_for_close_and_origin():
         "origin": 100.0, "directional_regime": "bullish",
         "projected_high": {"price": 105.0}, "projected_low": {"price": 90.0},
         "exact_target_price": 105.0, "projected_close": {"price": 104.0},
-        "range_68": [103.0, 104.0], "range_95": [95.0, 102.0],
+        "range_68": [100.0, 102.0], "range_95": [100.0, 108.0],
         "invalidation": {"below": 80.0},
     }
 
@@ -4199,9 +4199,9 @@ def test_closed_horizon_outcome_persists_range_coverage_for_close_and_origin():
     }, _grading_frames("4h", frame, HOUR))
 
     assert outcome is not None
-    assert outcome["b68_close_hit"] is True
+    assert outcome["b68_close_hit"] is False
     assert outcome["b68_orig_hit"] is False
-    assert outcome["b95_close_hit"] is False
+    assert outcome["b95_close_hit"] is True
     assert outcome["b95_orig_hit"] is True
 
 

@@ -466,6 +466,22 @@ def _band_contains(value: float | None, band: Any) -> bool | None:
     return low <= actual <= high
 
 
+def _band_origin_hit(realized_close: float | None, origin: float | None,
+                     band: Any) -> bool | None:
+    if (realized_close is None or origin is None
+            or not isinstance(band, (list, tuple)) or len(band) < 2):
+        return None
+    try:
+        close, anchor, first, second = (
+            float(realized_close), float(origin), float(band[0]), float(band[1]))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not all(math.isfinite(item) for item in (close, anchor, first, second)):
+        return None
+    low, high = sorted((first, second))
+    return abs(close - anchor) <= (high - low) / 2.0
+
+
 def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
     """Grade one closed 1h/4h/1d/1w/1M forecast against confirmed candles."""
     payload = row.get("payload") or {}
@@ -752,9 +768,9 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         "realized_low": round(lo, 2),
         "realized_close": round(end, 2),
         "b68_close_hit": _band_contains(end, payload.get("range_68")),
-        "b68_orig_hit": _band_contains(origin, payload.get("range_68")),
+        "b68_orig_hit": _band_origin_hit(end, origin, payload.get("range_68")),
         "b95_close_hit": _band_contains(end, payload.get("range_95")),
-        "b95_orig_hit": _band_contains(origin, payload.get("range_95")),
+        "b95_orig_hit": _band_origin_hit(end, origin, payload.get("range_95")),
         "verdict": verdict,
         "status": status,
         "state": status,

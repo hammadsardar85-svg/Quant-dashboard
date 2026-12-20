@@ -349,15 +349,17 @@
   SHA: `d00f0188c1c2011a45eb158051767cf7dc7a192cc7859be7aa97e340b1b80020`.
 - No GARCH/IV/MC math or `qf_policy.py` behavior changed.
 
-## 2026-12-20 19:24 UTC - QF Audit, Coverage Telemetry & Deduplicated Snapshot
+## 2026-12-20 20:19 UTC - QF Rollover, Coverage & Deduplicated Snapshot
 
 - Gate passed: direct Turso connected; `verify_framework_lock()` locked with SHA
   `d00f0188c1c2011a45eb158051767cf7dc7a192cc7859be7aa97e340b1b80020`.
   Forecast math, weights, policy, and framework lock were left unchanged.
-- Deduplicated directional results: 1h **16/32 (50.0%)**, 4h **11/17
-  (64.7%)**, 1d **2/5 (40.0%)** after excluding the 2026-09-08 bad-price
-  row, and 1w **1/1 (100%)**. Origin-in-68% band: 1h **26/32**, 4h
-  **14/16**. Keep these audit-only; do not tune weights or bands.
+- Deduplicated direction: 1h **16/32**, 4h **11/17**, 1d **2/5** after
+  excluding the 2026-09-08 bad-price row, and 1w **1/1**. The corrected
+  origin-centered band metric is
+  `abs(realized_close - origin) <= (band_high - band_low) / 2`.
+  For 68% bands: 1h **26/32**, 4h **15/17**, 1d **3/5**, 1w **1/1**.
+  Keep these audit-only; do not tune weights or bands.
 - Factor review: Open Interest hit rate **31–41%**, Funding **25% on 4h**,
   and Price Structure **31.2% on 1h**. OI score is
   `sign(momentum_return) * tanh(oi_change * 100 / 3)`, so falling price plus
@@ -375,24 +377,38 @@
   independent horizons; `path_invalidation_warning` is conditional on a path
   crossing invalidation; `scenario_b` is optional legacy text while the
   structured plan is `scenario_b_plan`.
-- Live current-row audit after the QF-only backfill: 1h id=98, 4h id=99,
-  1d id=100 are active (one each). Since Dec 14, unscored rows are 1h
-  88/95/98; 4h 86/96/99; 1d 72/80/83/97/100; 1w 71/89/91/93.
+- The 20:00 UTC rollover initially had no 1h/4h active rows; they were
+  QF-only backfilled at 20:19 UTC as id=101/id=102. Current active rows:
+  1h id=101, 4h id=102, 1d id=100 (one each). Since Dec 14, unscored rows
+  are 1h 88/95/98/101; 4h 86/96/99/102; 1d 72/80/83/97/100;
+  1w 71/89/91/93.
   The current 1w window has four active duplicates (ids 71, 89, 91, 93);
-  current 1M has four active duplicates (ids 21, 90, 92, 94). Do not
-  supersede/delete these without owner approval.
+  id=93 is the keeper candidate; ids 71/89/91 await approval to supersede.
+  Current 1M has four active duplicates (ids 21, 90, 92, 94); id=94 is
+  the keeper candidate; ids 21/90/92 await approval to supersede. Do not
+  change Turso rows without owner approval.
 - Incomplete legacy outcomes: 4h id=6 uses old `close` schema; 4h id=7 and
   1d id=8 have empty outcomes. The 1d 2026-09-08 bad-price row was excluded
   from the deduplicated direction result. No Turso cleanup was performed.
-- Current active anchors remain 1h id=98 (origin 46,851.6, target 46,864.02),
-  4h id=99 (46,358.1, 46,383.41), and 1d id=100 (47,055.8, 47,780.11).
-  Their persisted outcomes will be graded only after their windows close.
-- New closed-window outcomes now persist `b68_close_hit`, `b68_orig_hit`,
-  `b95_close_hit`, and `b95_orig_hit` from payload bands; absent/malformed
-  ranges are `null`, and historical Turso outcomes remain untouched.
-- Corrected `/tmp/qf_dedup.py` to compute origin coverage as band containment,
-  keep band denominators independent, report Scenario A hits, and show active
-  duplicates. The updated helper was not executed in this session.
+- Current active anchors: 1h id=101 (origin 46,854.1, target 46,878.94),
+  4h id=102 (origin 46,854.1, target 46,897.16), and 1d id=100
+  (origin 47,055.8, target 47,780.11). The new short rows were written
+  about 1,143 seconds after their 20:00 open; latest scored rows still date
+  to Dec 14. The 1d row was created at 19:10 UTC.
+- New closed-window outcomes persist `b68_close_hit`, `b68_orig_hit`,
+  `b95_close_hit`, and `b95_orig_hit`; origin flags use realized-close
+  displacement from origin against half the payload-band width. Missing or
+  malformed ranges are `null`; historical Turso outcomes remain untouched.
+- Read-only `/tmp/qf_dedup.py` run: 1h raw/unique 35/32, direction 16/32,
+  A-hit 9/32, b68 close/origin 14/32 and 26/32; 4h 23/18, direction 11/17,
+  A-hit 4/17, b68 close/origin 10/17 and 15/17 (one incomplete row); 1d
+  10/6, one bad-price row excluded, direction 2/5, b68 close/origin 1/5
+  and 3/5; 1w 6/1, direction 1/1. This corrected the earlier origin-band
+  containment metric and derives A hits from Scenario-A flags/status.
+- The writer is a Google VM `quant-worker.service`, not a Codespace or
+  GitHub Actions job. Last writes after Dec 18 22:48 UTC have no confirmed
+  cause; VM service status/journal was not accessible. Its unit uses
+  `Restart=always`; ask the VM operator to confirm/restart it.
 - No `worker.py --once`, Turso cleanup, push, or framework-lock update.
   Google VM worker health remains unverified; restart/verify it for ongoing
   coverage.

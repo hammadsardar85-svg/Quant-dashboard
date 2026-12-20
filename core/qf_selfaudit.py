@@ -354,6 +354,9 @@ def cleanup_broken_audit_rows(store) -> int:
             continue
         if store.update_qf_horizon_plan(
                 row["id"], "SUPERSEDED", now_ms, score=True):
+            log.warning(
+                "QF %s horizon plan row id=%s superseded: %s.",
+                row.get("horizon"), row.get("id"), reason)
             superseded += 1
     return superseded
 
@@ -1284,10 +1287,26 @@ def ensure_horizon_plan(store, m, horizon: str, now_ms: int,
     from core import qf_horizons
     m = qf_horizons.sanitize_spot_tick(m, now_ms)
     open_ms, close_ms = qf_horizons.window_bounds(horizon, now_ms)
+    if store is not None and hasattr(store, "qf_horizon_plan_active_duplicates"):
+        store.qf_horizon_plan_active_duplicates(horizon, open_ms)
     previous = None
     if store is not None:
         previous = store.qf_horizon_plan(horizon, open_ms)
         if previous is not None:
+            previous_payload = previous.get("payload") or {}
+            previous_violations = qf_horizons.validate_ab_contract(
+                previous_payload,
+                row_version=int(previous.get("version") or 0),
+                allow_admin_recovery=bool(
+                    previous_payload.get("manual_admin_recovery")),
+                strict_legacy=True,
+            )
+            if previous_violations:
+                log.warning(
+                    "QF %s stored version %s is legacy/unverified or violates "
+                    "the A/B contract: %s.",
+                    horizon, previous.get("version"),
+                    "; ".join(previous_violations))
             previous_available = (previous.get("payload") or {}).get("available") is not False
             if previous_available:
                 return previous
@@ -1339,7 +1358,8 @@ def ensure_horizon_plan(store, m, horizon: str, now_ms: int,
         ) + 1
     payload["version"] = version
     frames = getattr(getattr(m, "spot", None), "frames", {}) or {}
-    contract_violations = qf_horizons.validate_ab_contract(payload)
+    contract_violations = qf_horizons.validate_ab_contract(
+        payload, row_version=version)
     if contract_violations:
         log.warning(
             "QF %s plan not inserted: A/B contract violations: %s.",
@@ -1470,8 +1490,7 @@ def recalibrate_horizon_anchors_once(store, m, now_ms: int,
     from core.framework_lock import require_unlocked
     require_unlocked("Forced horizon-plan recalibration")
     if store is None or not all(hasattr(store, method) for method in (
-            "qf_horizon_plan", "qf_horizon_plans", "put_qf_horizon_plan",
-            "supersede_qf_horizon_plan_versions")):
+            "qf_horizon_plan", "qf_horizon_plans", "put_qf_horizon_plan")):
         raise ValueError("A writable horizon-plan store is required for recalibration.")
 
     from core import qf_horizons
@@ -1504,7 +1523,7 @@ def recalibrate_horizon_anchors_once(store, m, now_ms: int,
         payload["version"] = version
         payload["manual_admin_recovery"] = True
         violations = qf_horizons.validate_ab_contract(
-            payload, allow_admin_recovery=True)
+            payload, allow_admin_recovery=True, row_version=version)
         if violations:
             raise RuntimeError(
                 f"Refusing to persist the manually recalibrated {horizon} plan: "
@@ -1515,7 +1534,6 @@ def recalibrate_horizon_anchors_once(store, m, now_ms: int,
         )
         if plan_id is None:
             raise RuntimeError(f"Could not persist the recalibrated {horizon} plan.")
-        store.supersede_qf_horizon_plan_versions(horizon, window_open, version)
         updated[horizon] = {"id": plan_id, "version": version}
         write_lag_ms = max(0, int(now_ms) - int(window_open))
         log_method = log.info if write_lag_ms < 10_000 else log.warning
@@ -1674,7 +1692,8 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
         )
         return qf_horizons.validate_ab_contract(
             {**payload, **updates},
-            previous_state=previous_status, next_state=next_status)
+            previous_state=previous_status, next_state=next_status,
+            row_version=int(row.get("version") or 0))
 
     def stop_on_contract_violation(next_status: str, updates: dict) -> bool:
         violations = transition_violations(next_status, updates)
@@ -1900,7 +1919,11 @@ def persist_and_grade(store, m, now_ms: int, daily_plan: dict | None = None) -> 
             "daily_decision_created": False,
         }
     m = qf_horizons.sanitize_spot_tick(m, now_ms)
-    cleanup_broken_audit_rows(store)
+    superseded_broken = cleanup_broken_audit_rows(store)
+    if superseded_broken:
+        log.warning(
+            "QF cleanup superseded %d broken horizon plan row(s).",
+            superseded_broken)
     from core import quant_forecast as qf
     frames = getattr(getattr(m, "spot", None), "frames", {}) or {}
     daily_graded = []
@@ -1961,7 +1984,8 @@ def persist_and_grade(store, m, now_ms: int, daily_plan: dict | None = None) -> 
                     previous_state=transition_from,
                     next_state="SCENARIO B ACTIVE",
                     allow_admin_recovery=bool(
-                        transition_payload.get("manual_admin_recovery")))
+                        transition_payload.get("manual_admin_recovery")),
+                    row_version=int(row.get("version") or 0))
                 if not transition_violations:
                     transition_from = "SCENARIO B ACTIVE"
             transition_violations.extend(qf_horizons.validate_ab_contract(
@@ -1969,7 +1993,8 @@ def persist_and_grade(store, m, now_ms: int, daily_plan: dict | None = None) -> 
                 previous_state=transition_from,
                 next_state=final_status,
                 allow_admin_recovery=bool(
-                    transition_payload.get("manual_admin_recovery"))))
+                    transition_payload.get("manual_admin_recovery")),
+                row_version=int(row.get("version") or 0)))
             if transition_violations:
                 transition_violations = list(dict.fromkeys(transition_violations))
                 log.warning(

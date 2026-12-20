@@ -1,7 +1,7 @@
 {
-  "combined_sha256": "6e661016c692fd5d84dab5844b42bdfdc20de046413a59ec741198c0c37a9eba",
+  "combined_sha256": "d00f0188c1c2011a45eb158051767cf7dc7a192cc7859be7aa97e340b1b80020",
   "files": {
-    "core/qf_horizons.py": "d07858ea30da71cdd9fcc88a6d6914b94fc0025cc3b5b5865a2c7944f875bc06",
+    "core/qf_horizons.py": "64311c899d1c0ac11408ad8359fc754bf5e088e8ac359f800195ebf15d016370",
     "core/quant_forecast.py": "07ad08a2f85a50fcaeceaada0db0c25da7ac1c690e918c1892519bf33a06f222"
   },
   "version": 1

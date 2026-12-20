@@ -3248,6 +3248,12 @@ def qf_horizon_overview_html(sim: dict, now_ms: int | None = None) -> str:
 
     body = ("<div style='min-width:0;width:100%;max-width:100%;box-sizing:border-box;"
             "overflow-wrap:anywhere;word-break:break-word;'>")
+    if (int(sim.get("ab_contract_version") or 0) < 1
+            or bool(sim.get("contract_violations"))):
+        body += (
+            "<p class='muted'>Legacy / unverified plan · not validated under the "
+            "strict A→B→STOPPED contract (0c73da5).</p>"
+        )
     if reanchoring:
         body += "<p class='muted'><strong>Re-anchoring...</strong> Showing levels recalculated from current spot for the remainder of this window.</p>"
     if sim.get("horizon") == "1M":

@@ -1292,15 +1292,32 @@ class Store:
     def put_qf_horizon_plan(self, horizon: str, window_open_ms: int, window_close_ms: int,
                             created_ms: int, version: int, payload: dict,
                             status: str = "ON-TRACK") -> int | None:
-        """Insert one immutable anchored plan version for a horizon window."""
+        """Insert an authorized anchored plan and supersede its prior active rows atomically."""
+        version = int(version)
+        admin_recovery = payload.get("manual_admin_recovery") is True
+        if version != 0 and not admin_recovery:
+            raise ValueError(
+                "A nonzero horizon-plan version requires explicit manual_admin_recovery.")
         with self._lock:
-            rows = _rows(self._conn.execute(
-                "INSERT OR IGNORE INTO qf_horizon_plans "
-                "(horizon, window_open_ms, window_close_ms, created_ms, version, status, payload) "
-                "VALUES (?,?,?,?,?,?,?) RETURNING id",
-                (str(horizon), int(window_open_ms), int(window_close_ms), int(created_ms),
-                 int(version), str(status), _qf_json(payload))))
-            self._conn.commit()
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                rows = _rows(self._conn.execute(
+                    "INSERT OR IGNORE INTO qf_horizon_plans "
+                    "(horizon, window_open_ms, window_close_ms, created_ms, version, status, payload) "
+                    "VALUES (?,?,?,?,?,?,?) RETURNING id",
+                    (str(horizon), int(window_open_ms), int(window_close_ms), int(created_ms),
+                     version, str(status), _qf_json(payload))))
+                if rows:
+                    self._conn.execute(
+                        "UPDATE qf_horizon_plans SET status='SUPERSEDED' "
+                        "WHERE horizon=? AND window_open_ms=? AND id<>? "
+                        "AND UPPER(TRIM(status))<>'SUPERSEDED'",
+                        (str(horizon), int(window_open_ms), int(rows[0]["id"])),
+                    )
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
         return int(rows[0]["id"]) if rows else None
 
     def qf_horizon_plan(self, horizon: str, window_open_ms: int) -> dict | None:
@@ -1329,6 +1346,35 @@ class Store:
             row["payload"] = _load_json(row.get("payload"), {})
             row["outcome"] = _load_json(row.get("outcome"))
         return rows
+
+    def qf_horizon_plan_active_duplicates(
+            self, horizon: str | None = None,
+            window_open_ms: int | None = None) -> list[dict]:
+        """Read windows containing multiple non-SUPERSEDED horizon-plan rows."""
+        query = (
+            "SELECT horizon, window_open_ms, COUNT(*) AS active_count "
+            "FROM qf_horizon_plans "
+            "WHERE UPPER(TRIM(status))<>'SUPERSEDED'"
+        )
+        args: list[Any] = []
+        if horizon is not None:
+            query += " AND horizon=?"
+            args.append(str(horizon))
+        if window_open_ms is not None:
+            query += " AND window_open_ms=?"
+            args.append(int(window_open_ms))
+        query += (
+            " GROUP BY horizon, window_open_ms HAVING COUNT(*)>1 "
+            "ORDER BY window_open_ms DESC, horizon"
+        )
+        with self._lock:
+            duplicates = _rows(self._conn.execute(query, args))
+        for duplicate in duplicates:
+            log.warning(
+                "QF %s window_open_ms=%d has %d non-SUPERSEDED horizon-plan rows.",
+                duplicate["horizon"], duplicate["window_open_ms"],
+                duplicate["active_count"])
+        return duplicates
 
     def supersede_qf_horizon_plan_versions(self, horizon: str,
                                            window_open_ms: int,

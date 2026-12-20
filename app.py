@@ -1527,6 +1527,18 @@ if screen == "qf":
             "plan_status": _existing_row.get("status") or "SCENARIO A ACTIVE",
             "outcome": _existing_row.get("outcome"),
         })
+        stored_violations = _existing_payload.get("contract_violations") or []
+        if not isinstance(stored_violations, list):
+            stored_violations = [str(stored_violations)]
+        observed_violations = qf_horizons.validate_ab_contract(
+            _existing_payload,
+            row_version=int(_existing_row.get("version") or 0),
+            allow_admin_recovery=bool(
+                _existing_payload.get("manual_admin_recovery")),
+            strict_legacy=True,
+        )
+        _existing_payload["contract_violations"] = list(dict.fromkeys(
+            [*stored_violations, *observed_violations]))
         _qf_bundle[_existing_horizon] = _existing_payload
     _qf_bundle = qf_horizons.align_live_horizon_bundle(_qf_bundle, now_ms)
 

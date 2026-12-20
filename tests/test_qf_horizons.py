@@ -734,10 +734,79 @@ def test_ab_contract_rejects_self_invalidating_paths_and_illegal_transitions():
     versioned = {**payload, "version": 1}
     assert any("version > 0" in violation
                for violation in qf_horizons.validate_ab_contract(versioned))
+    assert any("version > 0" in violation
+               for violation in qf_horizons.validate_ab_contract(
+                   {**payload, "version": 0}, row_version=1))
     versioned["manual_admin_recovery"] = True
     assert not qf_horizons.validate_ab_contract(
         versioned, allow_admin_recovery=True)
+    assert qf_horizons.validate_ab_contract({}, strict_legacy=False) == []
+    assert qf_horizons.validate_ab_contract(
+        {}, strict_legacy=True) == ["legacy_unverified"]
+    for version in (3, 6):
+        assert qf_horizons.validate_ab_contract(
+            {"ab_contract_version": 0, "version": version},
+            row_version=version, strict_legacy=True) == ["legacy_unverified"]
 
+
+def test_authorized_horizon_plan_writes_supersede_atomically_and_audit_duplicates(
+        caplog):
+    from core.store import Store
+    from core.qf_selfaudit import ensure_horizon_plan
+
+    now = 1_700_100_000_000
+    opened, closed = qf_horizons.window_bounds("4h", now)
+    store = Store(":memory:")
+    first_id = store.put_qf_horizon_plan(
+        "4h", opened, closed, now, 0,
+        {"available": True, "ab_contract_version": 1},
+        status="SCENARIO A ACTIVE")
+    recovery_id = store.put_qf_horizon_plan(
+        "4h", opened, closed, now + 1, 1,
+        {"available": True, "ab_contract_version": 1,
+         "manual_admin_recovery": True},
+        status="SCENARIO A ACTIVE")
+
+    rows = store.qf_horizon_plans("4h", 10)
+    assert next(row for row in rows if row["id"] == first_id)["status"] == "SUPERSEDED"
+    assert next(row for row in rows if row["id"] == recovery_id)["status"] == "SCENARIO A ACTIVE"
+    assert store.qf_horizon_plan_active_duplicates("4h", opened) == []
+    with pytest.raises(ValueError, match="manual_admin_recovery"):
+        store.put_qf_horizon_plan(
+            "4h", opened, closed, now + 2, 2,
+            {"available": True, "ab_contract_version": 1},
+            status="SCENARIO A ACTIVE")
+
+    store._conn.execute(
+        "INSERT INTO qf_horizon_plans "
+        "(horizon, window_open_ms, window_close_ms, created_ms, version, status, payload) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("4h", opened, closed, now + 2, 2, "SCENARIO A ACTIVE",
+         json.dumps({"available": True})),
+    )
+    store._conn.commit()
+    duplicates = store.qf_horizon_plan_active_duplicates("4h", opened)
+    assert duplicates == [{
+        "horizon": "4h", "window_open_ms": opened, "active_count": 2,
+    }]
+    ensure_horizon_plan(store, _market(), "4h", now)
+    assert "2 non-SUPERSEDED horizon-plan rows" in caplog.text
+    store.close()
+
+
+def test_horizon_overview_marks_legacy_and_contract_violations():
+    sim = qf_horizons.build_horizon("4h", _market(), 1_700_100_000_000)
+
+    legacy = qf_horizons.json_safe_copy(sim)
+    legacy["ab_contract_version"] = 0
+    legacy["contract_violations"] = []
+    assert "Legacy / unverified plan" in panels.qf_horizon_overview_html(legacy)
+
+    invalid = qf_horizons.json_safe_copy(sim)
+    invalid["contract_violations"] = ["invalid contract"]
+    rendered = panels.qf_horizon_overview_html(invalid)
+    assert rendered.count("Legacy / unverified plan") == 1
+    assert "strict A→B→STOPPED contract" in rendered
 
 def test_stopped_state_hides_all_active_scenario_destinations():
     sim = qf_horizons.build_horizon("4h", _market(), 1_700_100_000_000)
@@ -3211,9 +3280,14 @@ def test_horizon_snapshot_prefers_non_superseded_version_in_open_window():
     store.put_qf_horizon_plan(
         "1w", opened, closed, opened, 0, {"available": True},
         status="SCENARIO A ACTIVE")
-    store.put_qf_horizon_plan(
-        "1w", opened, closed, opened + 1, 1, {"available": True},
-        status="SUPERSEDED")
+    store._conn.execute(
+        "INSERT INTO qf_horizon_plans "
+        "(horizon, window_open_ms, window_close_ms, created_ms, version, status, payload) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("1w", opened, closed, opened + 1, 1, "SUPERSEDED",
+         json.dumps({"available": True})),
+    )
+    store._conn.commit()
 
     assert store.qf_horizon_plan("1w", opened)["version"] == 1
     assert store.qf_horizon_snapshot(now, ("1w",))["1w"]["version"] == 0
@@ -4298,11 +4372,14 @@ def test_unavailable_anchor_version_is_not_rewritten_mid_window(monkeypatch, cap
     now = 1_700_100_000_000
     opened, closed = qf_horizons.window_bounds("4h", now)
     store = Store(":memory:")
-    plan_id = store.put_qf_horizon_plan(
-        "4h", opened, closed, opened, 3,
-        {"available": False, "reason": "legacy incomplete plan"},
-        status="SUPERSEDED",
-    )
+    plan_id = store._conn.execute(
+        "INSERT INTO qf_horizon_plans "
+        "(horizon, window_open_ms, window_close_ms, created_ms, version, status, payload) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("4h", opened, closed, opened, 3, "SUPERSEDED",
+         json.dumps({"available": False, "reason": "legacy incomplete plan"})),
+    ).lastrowid
+    store._conn.commit()
     monkeypatch.setattr(
         qf_horizons, "build_horizon_bundle",
         lambda *_args, **_kwargs: pytest.fail("an existing anchor must not be rewritten"))
@@ -4338,7 +4415,7 @@ def test_horizon_plan_with_unavailable_perp_is_logged_and_not_stored(caplog):
     store.close()
 
 
-def test_cleanup_supersedes_broken_rows_without_changing_frozen_calibration():
+def test_cleanup_supersedes_broken_rows_without_changing_frozen_calibration(caplog):
     from core import qf_selfaudit
     from core.store import Store
 
@@ -4357,7 +4434,16 @@ def test_cleanup_supersedes_broken_rows_without_changing_frozen_calibration():
     store.put_qf_calibration_state("4h", {"Momentum": 1.4}, 1.1, 0.1, 1,
                                    "corrupted", velocity_elasticity=1.1)
 
-    assert qf_selfaudit.cleanup_broken_audit_rows(store) == 2
+    with caplog.at_level("WARNING", logger="core.qf_selfaudit"):
+        assert qf_selfaudit.cleanup_broken_audit_rows(store) == 2
+    assert (
+        f"4h horizon plan row id={plan_id} superseded: "
+        "projected range below 0.1% of origin"
+    ) in caplog.text
+    assert (
+        f"4h horizon plan row id={legacy_id} superseded: "
+        "legacy mid-window v1 origin"
+    ) in caplog.text
     row = next(item for item in store.qf_horizon_plans("4h", 10)
                if item["id"] == plan_id)
     legacy = next(item for item in store.qf_horizon_plans("4h", 10)

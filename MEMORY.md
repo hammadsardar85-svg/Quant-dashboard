@@ -303,3 +303,48 @@
 - Turso reminder: when authorized credentials are available, rerun only the
   active `1w` and `1M` forecasts; do not rewrite historical calibration rows
   or touch the other three horizons.
+
+## 2026-12-20 Strict A→B Contract Completion & Accuracy Audit
+
+- Completed the interrupted contract patch: `validate_ab_contract` accepts the
+  database `row_version`, applies the maximum of DB/payload versions to the
+  manual-recovery rule, and reports `legacy_unverified` in strict mode for
+  pre-contract payloads. The app supplies the persisted row version and adds
+  findings before rendering.
+- `put_qf_horizon_plan` now inserts the authorized v0/admin-recovery row and
+  supersedes all other non-SUPERSEDED rows for that horizon/window in one
+  `BEGIN IMMEDIATE` transaction. The read-only duplicate query emits a warning
+  for every duplicated window. Broken-row cleanup logs horizon, row id, and
+  exact reason; `persist_and_grade` logs its superseded count when nonzero.
+  Superseded short anchors are not automatically replaced.
+- Added one muted legacy/unverified overview line for missing strict contract
+  version or nonempty violations, without changing panel layout. Updated README
+  to distinguish Streamlit Cloud from the external systemd worker.
+- Accuracy source: `/tmp/qf_audit_report.txt`, generated **2026-12-20
+  17:48 UTC**, reported backend `turso`. Turso environment credentials were
+  absent during this session, so this is a supplied snapshot, not a live query;
+  its latest plan write was **2026-12-18 22:48 UTC**.
+  - Directional: 1h **45.7% (16/35)**, 4h **50.0% (11/22)**, 1d
+    **22.2% (2/9)**, 1w **16.7% (1/6)**; 1M has no scored outcomes.
+    All scored horizons are below the 58–65% benchmark.
+  - 68% and 95% band coverage were `n/a` (zero reported samples); wick-only
+    and close invalidation counts were both zero in the report, which is not
+    enough evidence to certify the 0-wick benchmark.
+  - Average `write_lag_ms`: 1h **1,485,426**, 4h **5,281,394**, 1d
+    **42,529,945**, 1w **1,739,239**; every reported average exceeds 10,000.
+    1w had four current rows and four active rows in the snapshot; 1M had
+    seven current rows and four active rows. Treat these as audit/operations
+    findings, not instructions to change forecast math.
+- VM limitation: the Google VM was inaccessible for service-status/journal
+  confirmation; the snapshot showed no current 1h/4h/1d rows and its last
+  write timestamp above. The weekly window was due to roll at **2026-12-21
+  00:00 UTC**, creating a fresh-anchor risk without a healthy external worker.
+- `worker.py --once` exists, but it runs the full worker pass, not a QF-only
+  writer. It can dispatch market alerts when channel secrets are present and
+  can fall back to local SQLite if Turso configuration/connectivity is absent;
+  therefore a GitHub Actions or Codespace one-shot is not a safe zero-spam,
+  shared-store fallback as-is. No workflow or writer deployment was added.
+- Focused requested suite, including audit-ledger tests: **264 passed**;
+  `git diff --check` clean; `verify_framework_lock()` passed. Combined lock
+  SHA: `d00f0188c1c2011a45eb158051767cf7dc7a192cc7859be7aa97e340b1b80020`.
+- No GARCH/IV/MC math or `qf_policy.py` behavior changed.

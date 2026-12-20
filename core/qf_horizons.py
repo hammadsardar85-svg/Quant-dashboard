@@ -1961,7 +1961,9 @@ def _ab_state(status: str | None) -> str | None:
 def validate_ab_contract(
         payload: dict, *, previous_state: str | None = None,
         next_state: str | None = None,
-        allow_admin_recovery: bool = False) -> list[str]:
+        allow_admin_recovery: bool = False,
+        row_version: int | None = None,
+        strict_legacy: bool = False) -> list[str]:
     """Return explicit violations of the single locked A→B→STOPPED contract."""
     violations = []
     contract_version = int(payload.get("ab_contract_version") or 0)
@@ -1970,14 +1972,19 @@ def validate_ab_contract(
         if message not in violations:
             violations.append(message)
 
+    if contract_version < 1:
+        if strict_legacy:
+            add("legacy_unverified")
+
     if contract_version >= 1:
         origin = _finite(payload.get("origin"))
         window_open = _finite(payload.get("window_open_ms"))
         window_close = _finite(payload.get("window_close_ms"))
         created = _finite(payload.get("created_ms"))
-        version = int(payload.get("version") or 0)
+        version = max(
+            int(payload.get("version") or 0), int(row_version or 0))
         admin_recovery = bool(
-            allow_admin_recovery and payload.get("manual_admin_recovery"))
+            allow_admin_recovery and payload.get("manual_admin_recovery") is True)
         baseline = payload.get("initial_audit_baseline") or {}
         baseline_origin = _finite(baseline.get("origin"))
         baseline_open = _finite(baseline.get("window_open_ms"))
@@ -4018,7 +4025,8 @@ def recalibrate_on_double_failure(store, m, row: dict, outcome: dict,
         },
     })
     violations = validate_ab_contract(
-        replacement, allow_admin_recovery=True)
+        replacement, allow_admin_recovery=True,
+        row_version=int(replacement.get("version") or 0))
     if violations:
         raise RuntimeError(
             f"Refusing manual double-failure recovery: {'; '.join(violations)}")

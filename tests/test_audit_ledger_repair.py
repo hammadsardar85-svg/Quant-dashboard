@@ -138,9 +138,14 @@ def test_repair_deduplicates_open_active_versions_without_changing_audit_data():
         {"target_hit": True, "verdict": "MISSED"},
         target_hit_ms=opened + 2,
     )
-    newest_id = store.put_qf_horizon_plan(
-        "1w", opened, closed, opened + 3, 1, {"origin": 110.0},
-        status="SCENARIO A ACTIVE")
+    newest_id = store._conn.execute(
+        "INSERT INTO qf_horizon_plans "
+        "(horizon, window_open_ms, window_close_ms, created_ms, version, status, payload) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("1w", opened, closed, opened + 3, 1, "SCENARIO A ACTIVE",
+         '{"origin":110.0}'),
+    ).lastrowid
+    store._conn.commit()
     horizon_rows = {
         horizon: store.qf_horizon_plans(horizon, 10)
         for horizon in ("1h", "4h", "1d", "1w", "1M")

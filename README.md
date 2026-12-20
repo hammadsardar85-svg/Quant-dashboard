@@ -378,9 +378,9 @@ or `DISCORD_WEBHOOK_URL` exist in the secrets. **Email and SMS are not wired up*
 account with a verified sender, and a paid gateway, neither of which exists here; they report themselves
 unconfigured rather than pretending to send.
 
-**Alerting only runs while the page is open.** Streamlit Cloud provides no scheduled worker, so continuous
-background alerting needs a cron host. That is a hosting decision, not something the code can supply for
-itself, and the tab says so rather than implying the alerts are always on.
+The external `quant-worker.service` runs the background alert and Quant Forecast cycles when deployed;
+Streamlit Cloud itself provides no scheduled worker. Continuous operation therefore depends on that
+external worker being installed, enabled, and healthy.
 
 ## Macro and news engines (spec section 2)
 

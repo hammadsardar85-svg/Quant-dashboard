@@ -412,3 +412,14 @@
 - No `worker.py --once`, Turso cleanup, push, or framework-lock update.
   Google VM worker health remains unverified; restart/verify it for ongoing
   coverage.
+
+## 2026-12-20 20:25 UTC - QF Closeout
+
+- 20:19 UTC backfill wrote 1h id=101 and 4h id=102; 1d id=100 was skipped.
+  Origin-centered band audit fix: commit `aacfe0b`.
+- Approved Turso duplicate cleanup superseded 1w ids 71/89/91 (keeper 93)
+  and 1M ids 21/90/92 (keeper 94); current active counts are one each:
+  1h=101, 4h=102, 1d=100, 1w=93, 1M=94.
+- Deduplicated direction scores: 1h 16/32, 4h 11/17, 1d 2/5, 1w 1/1.
+  Remaining external blocker: `quant-worker.service` on the Google VM needs
+  operator health-check/restart; ongoing writes are not verified.

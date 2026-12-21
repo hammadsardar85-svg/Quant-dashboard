@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from core.store import Store
+from core.store import Store, resolve_qf_store_settings
 
 APP = str(pathlib.Path(__file__).resolve().parent.parent / "app.py")
 
@@ -92,6 +92,37 @@ def tour(app):
 def test_the_store_exposes_every_method_the_page_calls():
     missing = [n for n in REQUIRED_STORE_METHODS if not hasattr(Store, n)]
     assert missing == [], f"page would fail at runtime on: {missing}"
+
+
+@pytest.mark.parametrize(
+    ("qf_settings", "private_settings", "shared_settings", "expected", "called"),
+    [
+        (("qf-url", "qf-token"), ("private-url", "private-token"),
+         ("shared-url", "shared-token"), ("qf-url", "qf-token"), []),
+        (None, ("private-url", "private-token"), ("shared-url", "shared-token"),
+         ("private-url", "private-token"), ["private"]),
+        (None, None, ("shared-url", "shared-token"),
+         ("shared-url", "shared-token"), ["private", "shared"]),
+    ],
+)
+def test_qf_settings_follow_isolated_source_precedence(
+    qf_settings, private_settings, shared_settings, expected, called,
+):
+    fallback_called = []
+
+    def fallback(name, value):
+        def load():
+            fallback_called.append(name)
+            return value
+        return load
+
+    settings = resolve_qf_store_settings(
+        qf_settings,
+        fallback("private", private_settings),
+        fallback("shared", shared_settings),
+    )
+    assert settings == expected
+    assert fallback_called == called
 
 
 def test_the_page_renders_with_no_exception(app):
@@ -462,7 +493,7 @@ def test_quant_forecast_horizon_switch_keeps_the_top_level_screen(app):
         assert not at.exception, [e.value for e in at.exception]
         assert at.radio(key="screen").value == "qf"
         assert at.button_group(key="qf_horizon").value == horizon
-    assert any("Missing anchored plan — waiting for worker" in item.value
+    assert any("Plan status unverified" in item.value
                for item in at.warning)
 
 
@@ -472,9 +503,26 @@ def test_missing_quant_forecast_row_renders_notice_and_downstream_content(app, m
     at = visit(app, "qf")
 
     assert not at.exception, [e.value for e in at.exception]
-    assert any("Missing anchored plan — waiting for worker" in item.value
+    assert any("Plan status unverified" in item.value
                for item in at.warning)
     assert any("The ledger persists in SQLite" in item.value for item in at.caption)
+
+
+def test_qf_read_failure_is_not_reported_as_missing_plan(app, monkeypatch):
+    def fail_read(*_args, **_kwargs):
+        raise RuntimeError("read failed")
+
+    monkeypatch.setattr(Store, "qf_horizon_plans", fail_read)
+
+    at = visit(app, "qf")
+
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("Plan status is unknown, not missing" in item.value for item in at.error)
+    missing_messages = [
+        item.value for item in (*at.warning, *at.caption)
+        if "Missing anchored plan" in item.value
+    ]
+    assert not missing_messages, missing_messages
 
 
 def test_qf_does_not_render_a_stale_window_without_live_market_data(app, monkeypatch):
@@ -522,7 +570,7 @@ def test_qf_does_not_render_a_stale_window_without_live_market_data(app, monkeyp
     assert not at.exception, [error.value for error in at.exception]
     assert not calls
     assert any(
-        "1d: Missing anchored plan — waiting for worker" in item.value
+        "1d: Plan status unverified" in item.value
         for item in at.warning)
     assert not any("latest stored 1d plan" in item.value for item in at.info)
 
@@ -564,7 +612,7 @@ def test_qf_does_not_build_a_live_bundle_when_a_current_plan_is_missing(app, mon
 
     assert not at.exception, [error.value for error in at.exception]
     assert any(
-        "1d: Missing anchored plan — waiting for worker" in item.value
+        "1d: Plan status unverified" in item.value
         for item in at.warning)
 
 
@@ -793,7 +841,7 @@ def test_quant_forecast_query_failure_renders_error_without_halt(app, monkeypatc
     at = visit(app, "qf")
 
     assert not at.exception, [e.value for e in at.exception]
-    assert any("Could not read stored horizon plans from Turso" in item.value for item in at.error)
+    assert any("Could not read stored horizon plans:" in item.value for item in at.error)
     assert any("The ledger persists in SQLite" in item.value for item in at.caption)
 
 

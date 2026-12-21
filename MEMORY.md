@@ -631,3 +631,181 @@
 - VM live status remains pending RO check.
 - Hands-off auto=YES: sole writer and 2-min deploy.
 - Benchmark-ready=HOLD pending first RO audit.
+
+## Quant Forecast Live Checkpoint
+## 2026-12-21 22:10 UTC / 2026-12-22 03:10 PKT
+
+### 1. Verified Live Baseline
+- Production DB quant-ezzyeak; host_sha10=014ef014fc.
+- url_sha10=7acd5c94ef.
+- 1h n295: DIR51.9 H75.9 L46.4 vT27.8.
+- 1h bands: b68c47.8 b68o71.9 b95c83.7 b95o92.5.
+- 1h id455 lag0.03m status SCENARIO A TARGET HIT.
+- 4h n124 bandn123: DIR45.2 H55.6 L24.2 vT36.3.
+- 4h bands: b68c45.5 b68o69.1 b95c80.5 b95o90.2.
+- 4h id452 lag0.03m status SCENARIO A TARGET HIT.
+- 1d n20 bandn19: DIR40.0 H25.0 L15.0 vT35.0.
+- 1d bands: b68c36.8 b68o68.4 b95c84.2 b95o89.5.
+- 1d id428 lag56.03m SCENARIO A ACTIVE.
+- 1d origin46416.3 H46801.68 L46011.64.
+- 1d range68 44814.21 to47974.93 width6.81%.
+- 1w n2 DIR2/2 id427 SCENARIO A ACTIVE.
+- 1M n0 id104 SCENARIO A ACTIVE.
+
+### 2. 9-Category Ranked Worst to Best
+- 1 Price Structure 44.9%; 1h 44.1%.
+- 2 Funding 44.9%; 4h 41.2%.
+- 3 Open Interest 49.5%.
+- 4 Taker Delta 50.0%.
+- 5 IV Skew 50.0%.
+- 6 Momentum 50.0%.
+- 7 Value Area 52.0%.
+- 8 Dealer Gamma 52.9%.
+- 9 Liquidation Pressure 54.4%.
+- Combined n410.
+
+### 3. 1d Volatility Rows
+- 2026-12-21 Very High width6.81%.
+- 2026-12-20 High width6.042%.
+- 2026-12-19 High width5.847%.
+- 2026-12-18 Very High width6.061%.
+- 2026-12-17 Very High width6.408%.
+- 2026-12-16 Very High width6.712%.
+
+### 4. HTTP and UI Findings
+- qf_live_ro.py uses identity, close, 64KB EOF reads.
+- Added explicit UTF-8 and redacted JSON error metadata.
+- HTTP live probe status200 and completion clean.
+- Secret scan libsql=false; JWT=false.
+- UI selection excludes only SUPERSEDED in ui/panels.py.
+- ui/panels.py:1245 already accepts TARGET HIT rows.
+- app.py:1509 requires exact current window.
+- No status whitelist or contract rule caused 1h/4h missing.
+- Existing target-hit pytest coverage passed.
+- No active-plan code change was needed.
+- 1h 455 target44938.29 vs origin44895.10 = +0.096%.
+- 1h target hit latched at 2026-12-21 22:03:01.899 UTC.
+- 4h 452 target44665.13 vs origin44790.90 = -0.281%.
+
+### 5. Weakness Root-Cause Trace
+- Price Structure uses 20-bar log return over local sigma.
+- It has no sign inversion and can be structurally lagged.
+- Funding uses negative z-score: high crowding predicts reversal.
+- No sign inversion; likely feed/crowding-vs-continuation mismatch.
+- Missing flow inputs fallback to 0.0, not stale nonzero.
+- High/low grade uses 0.5% or range tolerance.
+- high_hit 75.9/55.6; low_hit46.4/24.2 asymmetry remains.
+- 1d projected H/L span1.70%; range68 width6.81%.
+- H/L are median running extremes; range68 is terminal percentile.
+- range68 center/scaling remains independent in locked math.
+- Volatility tiers use realized dynamic thresholds.
+- High/Very High persistence reflects thresholds and stable 1d ANN.
+- CAL state sig/drf/vel is ignored while policy flags off.
+
+### 6. Verification and Operations
+- verify_framework_lock locked=true.
+- core/qf_horizons.py SHA prefix8af39ec8.
+- Narrow target-hit pytest: 4 passed.
+- Expanded target-hit/UI pytest: 4 passed.
+- origin tracks VM repository; upstream tracks legacy.
+- Git remote identity not printed.
+- No Turso writes, commits, or pushes occurred.
+- No locked math or unrelated UI files changed.
+
+## 2026-12-21 22:29 UTC / 2026-12-22 03:29 PKT - Recurring 1h/4h Bug Note
+- Status: We are unable to debug this recurring 1h/4h missing-plan UI bug yet.
+- Same symptom appeared yesterday, looked fixed, then returned at 22:03Z.
+- Live quant-ezzyeak DB DOES have 1h id=455 and 4h id=452 (lag=0.03m).
+- Both are SCENARIO A TARGET HIT; 1d/1w/1M are SCENARIO A ACTIVE.
+- Next: repro real rows end-to-end, check cache/render/deployed host DB.
+
+### 2026-12-21 22:33 UTC / 2026-12-22 03:33 PKT Follow-up
+- Historical status note above remains as written.
+- Root cause: app.py:151 cached Store without DB identity in its cache key.
+- app.py:165 now keys Store by effective settings fingerprint.
+- core/store.py:244 fingerprints URL and token with SHA-256 only.
+- app.py:1514 no longer converts read errors into missing-worker rows.
+- app.py:1525 marks stale-sync/local-backend misses unverified.
+- app.py:1565-1574 shows read/sync/fallback state truthfully.
+- Existing selectors accept current-window A/B target-hit and terminal rows.
+- Live read-only fetch/select/UI-gate resolved all five horizons.
+- Live 1h id455 and 4h id452 passed displayability and contract checks.
+- Regression tests: 12 passed for cache identity, row selection, and UI errors.
+- origin/main was bd74a85; workflow forwards main to upstream.
+- No dashboard deploy workflow exists in this checkout.
+
+### Confirmed Read-Only UI Config Path Correction
+- This supersedes the cache-only root-cause attribution above.
+- App process env, workspace .env, and Streamlit secrets were absent.
+- The private ~/.qf_env existed but the QF loader did not read it.
+- The dashboard therefore used its local SQLite Store for QF plans.
+- app.py:114 now resolves the private QF env before app secrets.
+- app.py:165 caches a dedicated QF Store by settings fingerprint.
+- core/store.py:252 parses only TURSO_* lines; no shell is executed.
+- core/store.py:409 supports explicit settings on Store construction.
+- The QF Store is direct and readonly; queries are SELECT-only.
+- All five live horizons resolve through the new Store and UI gates.
+- Read/sync/local fallback errors now say unknown or unverified.
+- Regression suite: 15 passed.
+- Locked QF math remains unchanged.
+- Correction: standard app Turso settings take precedence over ~/.qf_env.
+- The private file is consulted only when env, workspace .env, and secrets
+  have no complete Turso pair.
+- Both settings paths normalize to a (url, token) tuple before cache use.
+
+### 4. Chronological Milestones (Latest)
+- 36fa077: fixed contract-v1 grading crash.
+- b2c8ba2: allowed Scen A close-throughs; deployed on VM.
+- 2026-12-21 19:54Z: saved RO quant-ezzyeak JWT (a=ro, len=348).
+- Fixed ~/qf_live_ro.py HTTP EOF truncation; qf_boot.sh HTTP 200.
+- Uncommitted edits (6 files, +427/-52): app.py, core/store.py,
+  tests/test_app_smoke.py, tests/test_qf_horizons.py,
+  tests/test_store.py, MEMORY.md. 4 new settings tests pass.
+- Historical note retained: unable to debug recurring 1h/4h UI bug.
+
+### 5. Latest Live Audit (quant-ezzyeak, 12-21 22:10Z / 03:10 PKT)
+- SOURCE=LIVE_TURSO (host_sha10=014ef014fc, LEAK=false).
+- 1h: 296/296 d=0 act=1 sc=295 | id=455 lag=0.03m TARGET HIT.
+  DIR=51.9% SA=28.8% SB=3.4% TH=25.8% H=75.9% L=46.4%
+  invA=8.5% wk=15.3% vT=27.8% | b68c=47.8% b68o=71.9%
+  b95c=83.7% b95o=92.5% | id=455 tgt=+0.096% latch 22:03:01.899Z.
+- 4h: 126/125 d=1 act=1 sc=124 | id=452 lag=0.03m TARGET HIT.
+  DIR=45.2% SA=29.0% SB=4.0% TH=15.3% H=55.6% L=24.2%
+  invA=14.5% wk=11.3% vT=36.3% | b68c=45.5% b68o=69.1% (n=123)
+  b95c=80.5% b95o=90.2% | id=452 tgt=-0.281%.
+- 1d: 23/21 d=2 act=1 sc=20 | id=428 lag=56.03m ACTIVE.
+  DIR=40.0% SA=30.0% SB=0% TH=20.0% H=25.0% L=15.0% vT=35.0%
+  b68c=36.8% b68o=68.4% b95c=84.2% b95o=89.5% (n=19).
+  id=428 span=1.70% vs range_68=6.81% (44814-47975).
+- 1d_VOL: 12-16 VH 7.04% | 12-17 VH 6.66% | 12-18 VH 6.31%
+  12-19 H 5.87% | 12-20 H 6.08% | 12-21 VH 6.81% (0 Mod/Low days).
+- 1w: 7/4 d=2 act=1 sc=2 | id=427 lag=0.05m DIR=2/2 b68o=2/2.
+- 1M: 2/1 d=1 act=1 sc=0 | id=104 v=1 active; id=1 SUPERSEDED.
+- CAL (inert, AUTO_CAL=False): 1h/4h/1d 12-16, 1w 12-14, 1M none.
+- 9 cats combined (n=410, worst->best):
+  PS 44.9% | Fund 44.9% | OI 49.5% | Mom 50.0% | IVS 50.0%
+  TD 50.0% | VA 52.0% | Gamma 52.9% | LiqP 54.4% (no_pl=0,no_r68=0).
+
+### 6. All Issues, Root Causes, Open Actions & Verdict
+- KEY COLLISION (PRIMARY): QF Turso key != QD Turso key.
+  VM writes quant-ezzyeak; dashboard uses shared TURSO_* keys.
+  Current diff lets shared env/secrets beat ~/.qf_env (WRONG).
+  Fix: QF_TURSO_* > ~/.qf_env > shared TURSO_* fallback.
+- Status filter OK: only SUPERSEDED excluded; all 5 live rows pass.
+- Quant weaknesses (locked math, READ-ONLY traced, NO edits):
+  (1) b68c<<b68o (24-32pt gap): center/DIR bias, NOT sigma width.
+  (2) PS 44.9% (20-bar lag) & Fund 44.9% (z crowding mismatch).
+  (3) H>>L skew (1h 75.9/46.4%, 4h 55.6/24.2%): 0.5%/range tol.
+  (4) 1d 1.70% running-extreme span vs 6.81% terminal range_68.
+  (5) Fast 1h/4h TARGET HIT (id=455 +0.096% latched in 3 min).
+- Open actions:
+  1. Click PR #51 red X (tests.yml vs auto-sync-main.yml).
+  2. Apply QF_TURSO_* > ~/.qf_env > TURSO_* fix; rerun pytest.
+  3. Set QF_TURSO_* secrets on hosted app to quant-ezzyeak (RO).
+  4. Check 1d rollover 2026-12-22 00:00Z / 05:00 PKT (lag < 0.5m).
+  5. Push clean commit to origin/main (updates PR #51) and merge.
+  6. Sync upstream/main back to origin/main post-merge.
+  7. Rotate RO token once Ezzam reachable (shown in chat earlier).
+  8. Plan approved accuracy upgrades (PS/Fund/DIR/1d vol).
+- Verdict: Display/DB live=YES on quant-ezzyeak (split-key UI bug);
+  Hands-off auto=YES (VM 2s writes); Benchmark-ready=HOLD (5.2/10).

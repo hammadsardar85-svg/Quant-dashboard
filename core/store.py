@@ -5,14 +5,17 @@ Standard SQL only so a Postgres backend can sit behind the same interface later.
 Path comes from TI_DATA_DIR (default ./data). ":memory:" is supported for tests."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
 import os
 import pathlib
+import shlex
 import sqlite3
 import threading
 import time
+from collections.abc import Callable, Mapping
 from typing import Any, ClassVar
 
 # Live Recon anchors were pinned before every category had a war room. They carry over as "live",
@@ -238,14 +241,70 @@ DB_ERRORS: tuple[type[BaseException], ...] = (sqlite3.Error,) + ((libsql.Error,)
 
 
 TURSO_KEYS = ("TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN")
+QF_TURSO_KEYS = ("QF_TURSO_DATABASE_URL", "QF_TURSO_AUTH_TOKEN")
 
 
-def find_turso(secrets: dict) -> dict[str, str]:
-    """TURSO_* from a secrets mapping, at the top level or one section down. Lines added at the bottom of
-    a Streamlit secrets box that has a [section] above them belong to that section, so a top-level lookup
-    missed them and the dashboard stayed on its local file (27 Oct). Returns only what was found."""
+def normalize_turso_settings(
+    settings: object,
+    keys: tuple[str, str] = TURSO_KEYS,
+) -> tuple[str, str] | None:
+    if isinstance(settings, Mapping):
+        values = (settings.get(keys[0]), settings.get(keys[1]))
+    elif isinstance(settings, (tuple, list)) and len(settings) == 2:
+        values = settings
+    else:
+        return None
+    if not all(isinstance(value, str) and value.strip() for value in values):
+        return None
+    return values[0].strip(), values[1].strip()
+
+
+def resolve_qf_store_settings(
+    qf_settings: object,
+    private_fallback: Callable[[], object],
+    shared_fallback: Callable[[], object],
+) -> tuple[str, str] | None:
+    dedicated = normalize_turso_settings(qf_settings, QF_TURSO_KEYS)
+    if dedicated is not None:
+        return dedicated
+    private = normalize_turso_settings(private_fallback())
+    if private is not None:
+        return private
+    return normalize_turso_settings(shared_fallback())
+
+
+def turso_settings_fingerprint(settings: tuple[str, str] | None) -> str:
+    """Return a cache-safe identity for the effective Turso connection settings."""
+    if settings is None:
+        return "sqlite"
+    return hashlib.sha256("\0".join(settings).encode("utf-8")).hexdigest()
+
+
+def read_turso_env_file(path: str | os.PathLike) -> tuple[str, str] | None:
+    """Read only TURSO_* assignments from a private shell-style env file."""
+    env_path = pathlib.Path(path)
+    if not env_path.is_file():
+        return None
+    if env_path.stat().st_mode & 0o077:
+        raise PermissionError("Turso env file must not be accessible to group or others.")
+    values: dict[str, str] = {}
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        parts = shlex.split(line, comments=True, posix=True)
+        if parts and parts[0] == "export":
+            parts = parts[1:]
+        for part in parts:
+            key, separator, value = part.partition("=")
+            if separator and key in TURSO_KEYS:
+                values[key] = value
+    if all(values.get(key) for key in TURSO_KEYS):
+        return values[TURSO_KEYS[0]], values[TURSO_KEYS[1]]
+    return None
+
+
+def find_turso(secrets: dict, keys: tuple[str, str] = TURSO_KEYS) -> dict[str, str]:
+    """Find a credential pair at the top level or one section down in Streamlit secrets."""
     found: dict[str, str] = {}
-    for k in TURSO_KEYS:
+    for k in keys:
         v = secrets.get(k)
         if not str(v or "").strip():
             v = next((sec.get(k) for sec in secrets.values()
@@ -255,14 +314,26 @@ def find_turso(secrets: dict) -> dict[str, str]:
     return found
 
 
-def resolve_turso_settings(secrets: dict | None = None) -> tuple[str, str] | None:
-    """Resolve shared Turso credentials in precedence order: process env, workspace .env, secrets."""
+def _resolve_turso_settings(
+    keys: tuple[str, str],
+    secrets: dict | None,
+) -> tuple[str, str] | None:
     _load_local_env()
-    found = {key: os.environ.get(key, "").strip() for key in TURSO_KEYS}
+    found = {key: os.environ.get(key, "").strip() for key in keys}
     if not all(found.values()) and secrets:
-        secret_found = find_turso(secrets)
-        found = {key: found[key] or secret_found.get(key, "") for key in TURSO_KEYS}
-    return tuple(found[key] for key in TURSO_KEYS) if all(found.values()) else None
+        secret_found = find_turso(secrets, keys)
+        found = {key: found[key] or secret_found.get(key, "") for key in keys}
+    return normalize_turso_settings(tuple(found[key] for key in keys))
+
+
+def resolve_turso_settings(secrets: dict | None = None) -> tuple[str, str] | None:
+    """Resolve shared Turso credentials from process env, workspace .env, or secrets."""
+    return _resolve_turso_settings(TURSO_KEYS, secrets)
+
+
+def resolve_qf_turso_settings(secrets: dict | None = None) -> tuple[str, str] | None:
+    """Resolve isolated QF_TURSO_* credentials from env, workspace .env, or secrets."""
+    return _resolve_turso_settings(QF_TURSO_KEYS, secrets)
 
 
 def turso_settings() -> tuple[str, str] | None:
@@ -376,7 +447,8 @@ class _TursoConnection:
 
 
 class Store:
-    def __init__(self, path: str | os.PathLike | None = None, readonly: bool = False, direct: bool = False):
+    def __init__(self, path: str | os.PathLike | None = None, readonly: bool = False,
+                 direct: bool = False, settings_override: tuple[str, str] | None = None):
         """`readonly` (the MCP server): the schema is not created or migrated and a file store is opened
         with SQLite's mode=ro, so nothing can be written through it; on Turso the embedded replica is
         synced and read, and a write raises on the database side. `direct` (the worker): on Turso, no
@@ -394,7 +466,7 @@ class Store:
         # Why the store is not on Turso, in words the page can show: on Streamlit Cloud nobody can read the
         # logs but the app's owner, so "it fell back to the local file" has to say why on screen.
         self.turso_note: str | None = None
-        turso = turso_settings() if self.path != ":memory:" else None
+        turso = (settings_override or turso_settings()) if self.path != ":memory:" else None
         if self.path != ":memory:" and turso is None:
             missing = [k for k in ("TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN") if not os.environ.get(k, "").strip()]
             self.turso_note = "not set: " + ", ".join(missing)

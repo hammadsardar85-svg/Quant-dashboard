@@ -72,7 +72,11 @@ from core.indicators import desk_derivs
 from core.indicators.category import analyze_category
 from core.indicators.early_warning import early_warnings
 from core.indicators.forecast import desk_forecast
-from core.store import TURSO_KEYS, Store, resolve_turso_settings
+from core.store import (
+    TURSO_KEYS, Store, read_turso_env_file, resolve_qf_store_settings,
+    resolve_qf_turso_settings, resolve_turso_settings,
+    turso_settings_fingerprint,
+)
 from core.indicators.trade_map import map_trade
 from ui import panels
 from core.trades import fmt_when
@@ -106,6 +110,17 @@ def _streamlit_secrets() -> dict:
         return {}
     except Exception:  # noqa: BLE001 - secrets are optional and a malformed file must not blank the app
         return {}
+
+
+def _qf_turso_settings() -> tuple[str, str] | None:
+    if os.environ.get("TI_OFFLINE_FIXTURES") == "1":
+        return None
+    secrets = _streamlit_secrets()
+    return resolve_qf_store_settings(
+        resolve_qf_turso_settings(secrets),
+        lambda: read_turso_env_file(pathlib.Path.home() / ".qf_env"),
+        lambda: resolve_turso_settings(secrets),
+    )
 
 
 def _turso_secrets() -> dict[str, str]:
@@ -151,6 +166,27 @@ def _store(version: int = STORE_VERSION):
     return Store()
 
 
+@st.cache_resource(show_spinner=False)
+def _qf_readonly_store(settings_fingerprint: str):
+    settings = _qf_turso_settings()
+    if settings is None:
+        return None
+    if turso_settings_fingerprint(settings) != settings_fingerprint:
+        raise RuntimeError("Quant Forecast connection settings changed during refresh.")
+    qf_store = Store(readonly=True, direct=True, settings_override=settings)
+    if qf_store.backend != "turso" or not qf_store.direct:
+        qf_store.close()
+        raise RuntimeError("Read-only Quant Forecast Turso connection is unavailable.")
+    return qf_store
+
+
+def _live_qf_store():
+    settings = _qf_turso_settings()
+    if settings is None:
+        return None
+    return _qf_readonly_store(turso_settings_fingerprint(settings))
+
+
 def _live_store():
     """A Store that definitely understands the current schema, even behind a stale cache.
 
@@ -161,8 +197,7 @@ def _live_store():
     if not hasattr(s, "put_qf_plan"):   # cached from an older revision
         _drop_store(s)
         s = _store(STORE_VERSION)
-    # the store is built once per process: one opened before the Turso secrets were saved stays on the
-    # local file until a reboot. Secrets present now but missing when it opened: open it again, once.
+    # Keep the fallback recovery for a Store whose construction saw no Turso settings.
     if (getattr(s, "backend", "") == "sqlite" and str(getattr(s, "turso_note", "") or "").startswith("not set")
             and len(_turso_secrets()) == len(TURSO_KEYS)):
         _drop_store(s)
@@ -170,7 +205,7 @@ def _live_store():
     try:
         s.sync(min_gap_s=120)                  # what the worker wrote; at most one pull per 120 s (Turso sync budget, 1 Dec)
     except Exception as e:  # noqa: BLE001 - a missed sync shows slightly older rows, never a blank page
-        st.sidebar.caption(f"Store sync skipped this refresh: {e}")
+        st.sidebar.caption(f"Store sync skipped this refresh ({type(e).__name__}).")
     return s
 
 
@@ -450,7 +485,6 @@ classification = (report.director.trap_classification
 st.session_state.setdefault("trap_sweep", None)
 from core import qf_alerts, qf_horizons, qf_selfaudit
 
-_qf_store_sync_error = None
 _qf_daily_rows = store.qf_plans(qf_alerts.qf.day_start(now_ms))
 _qf_daily_active = next((row for row in reversed(_qf_daily_rows)
                          if str(row.get("status") or "").lower() == "active"), None)
@@ -526,14 +560,6 @@ with rail_slot:
     panels.render(panels.rail_style_html(
         [panels.rail_tone(verdicts.get(k), analyses.get(k)) for k in CATEGORIES],
         [CATEGORIES[k].chart_tf for k in CATEGORIES], dark, signal))
-if screen == "qf":
-    try:
-        store.sync()
-    except Exception as e:  # noqa: BLE001 - do not calibrate against a stale Turso replica
-        _qf_store_sync_error = f"Quant Forecast store refresh failed: {e}"
-        st.sidebar.warning(_qf_store_sync_error)
-
-
 def _data_stamp() -> str:
     """A fingerprint of the snapshot this run is rendering.
 
@@ -1459,13 +1485,28 @@ if screen == "qf":
         9, "Quant Forecast",
         "Worker-locked multi-horizon forecasts. Only persisted active plans are displayed; "
         "missing current windows wait for the worker."))
+    _qf_plan_store = store
+    _qf_store_open_error = None
+    try:
+        _readonly_qf_store = _live_qf_store()
+        if _readonly_qf_store is not None:
+            _qf_plan_store = _readonly_qf_store
+    except Exception as e:  # noqa: BLE001 - mark live plan state unknown, never imply worker is late
+        _qf_store_open_error = type(e).__name__
+        st.error(
+            "Could not open the read-only Quant Forecast store "
+            f"({_qf_store_open_error}); current plan freshness is unknown."
+        )
     _qf_store_sync_failed = False
     try:
         # Bypass the general dashboard sync throttle so worker writes are visible on this view's rerun.
-        store.sync()
+        _qf_plan_store.sync()
     except Exception as e:  # noqa: BLE001 - never silently present a possibly stale horizon snapshot
         _qf_store_sync_failed = True
-        st.error(f"Could not refresh stored horizon plans from Turso: {type(e).__name__}: {e}")
+        st.error(
+            "Could not refresh stored horizon plans from Turso "
+            f"({type(e).__name__}); current plan freshness is unknown."
+        )
     _qf_horizon_label = st.segmented_control(
         "Quant Forecast horizon",
         ["1-Hour", "4-Hour", "1-Day (24h)", "1-Week", "1-Month"],
@@ -1480,29 +1521,24 @@ if screen == "qf":
 
     _qf_horizon_rows = {}
     _qf_missing_horizons = []
+    _qf_unverified_horizons = []
     _qf_query_errors = []
-    _qf_turso_secrets = _turso_secrets()
-    if store.backend != "turso":
-        _qf_missing = [key for key in TURSO_KEYS if not _qf_turso_secrets.get(key)]
-        if _qf_missing:
-            st.warning(
-                f"Quant Forecast Store backend is {store.backend}; Turso credentials are missing: "
-                + ", ".join(_qf_missing)
-            )
-        else:
-            st.warning(
-                f"Quant Forecast Store backend is {store.backend}; Turso connection is unavailable. "
-                "Any displayed plan is from the local Store."
-            )
+    _qf_query_error_horizons = set()
+    if _qf_plan_store.backend != "turso":
+        st.warning(
+            f"Quant Forecast Store backend is {_qf_plan_store.backend}; "
+            "live Turso plan state is unavailable."
+        )
     elif _qf_store_sync_failed:
         st.warning("Turso sync failed; any displayed plan may be from the last local Store snapshot.")
     for _existing_horizon in ("1M", "1w", "1d", "4h", "1h"):
         _existing_open = qf_horizons.candle_open_ms(_existing_horizon, now_ms)
         try:
-            _existing_rows = store.qf_horizon_plans(horizon=_existing_horizon, limit=100)
+            _existing_rows = _qf_plan_store.qf_horizon_plans(
+                horizon=_existing_horizon, limit=100)
         except Exception as e:  # noqa: BLE001 - report the failed read and keep the other horizons usable
-            _qf_query_errors.append(f"{_existing_horizon}: {type(e).__name__}: {e}")
-            _qf_missing_horizons.append(_existing_horizon)
+            _qf_query_errors.append(f"{_existing_horizon}: {type(e).__name__}")
+            _qf_query_error_horizons.add(_existing_horizon)
             continue
         _existing_row = panels.select_active_horizon_plan(
             _existing_rows, _existing_horizon, _existing_open, now_ms=now_ms)
@@ -1512,9 +1548,17 @@ if screen == "qf":
                 < int(_existing_row.get("window_close_ms") or 0)):
             _qf_horizon_rows[_existing_horizon] = _existing_row
         else:
-            _qf_missing_horizons.append(_existing_horizon)
+            if _qf_store_sync_failed or _qf_plan_store.backend != "turso" \
+                    or _qf_store_open_error is not None:
+                _qf_unverified_horizons.append(_existing_horizon)
+            else:
+                _qf_missing_horizons.append(_existing_horizon)
     if _qf_query_errors:
-        st.error("Could not read stored horizon plans from Turso: " + "; ".join(_qf_query_errors))
+        st.error(
+            "Could not read stored horizon plans: "
+            + "; ".join(_qf_query_errors)
+            + ". Plan status is unknown, not missing."
+        )
     _qf_bundle = {}
     for _existing_horizon, _existing_row in _qf_horizon_rows.items():
         _existing_payload = qf_horizons.json_safe_copy(
@@ -1544,7 +1588,17 @@ if screen == "qf":
 
     _qf_sim = _qf_bundle.get(_qf_horizon)
     if not panels.qf_plan_payload_displayable(_qf_sim):
-        st.warning(f"{_qf_horizon}: Missing anchored plan — waiting for worker")
+        if _qf_horizon in _qf_query_error_horizons:
+            st.warning(f"{_qf_horizon}: Plan status unknown; stored plan read failed.")
+        elif _qf_store_sync_failed:
+            st.warning(f"{_qf_horizon}: Plan status unverified after Turso sync failure.")
+        elif _qf_plan_store.backend != "turso":
+            st.warning(
+                f"{_qf_horizon}: Plan status unverified; Store backend is "
+                f"{_qf_plan_store.backend}, not Turso."
+            )
+        else:
+            st.warning(f"{_qf_horizon}: Missing anchored plan — waiting for worker")
     else:
         if _qf_sim.get("plan_status") is None:
             _qf_sim["plan_status"] = "SCENARIO A ACTIVE"
@@ -1560,7 +1614,7 @@ if screen == "qf":
                     "available levels and overlays are still shown."
                 )
             _qf_sim["previous_window_verdict"] = qf_selfaudit.previous_window_verdict(
-                store, _qf_horizon, now_ms)
+                _qf_plan_store, _qf_horizon, now_ms)
             if _qf_sim.get("auto_recovery"):
                 panels.render(panels.qf_auto_recovery_notice_html())
             if ("DOUBLE FAILURE" in str(_qf_sim["plan_status"]).upper()
@@ -1604,7 +1658,7 @@ if screen == "qf":
                 panels.render(panels.qf_level_odds_html(_qf_sim))
                 panels.render(panels.qf_horizon_audit_html(
                     qf_selfaudit.horizon_audit(
-                        store, _qf_horizon, m.spot.frames,
+                        _qf_plan_store, _qf_horizon, m.spot.frames,
                         now_ms=now_ms, simulation=_qf_sim)))
     _qf_other_missing = [
         horizon for horizon in _qf_missing_horizons if horizon != _qf_horizon
@@ -1613,6 +1667,18 @@ if screen == "qf":
         st.caption(
             "Missing anchored plans — waiting for worker: "
             + ", ".join(_qf_other_missing))
+    _qf_other_unverified = [
+        horizon for horizon in _qf_unverified_horizons if horizon != _qf_horizon
+    ]
+    if _qf_other_unverified:
+        reason = (
+            "after Turso sync failure"
+            if _qf_store_sync_failed
+            else f"because Store backend is {_qf_plan_store.backend}, not Turso"
+        )
+        st.caption(
+            "Current-window plan status unverified "
+            f"{reason}: " + ", ".join(_qf_other_unverified))
 
 # ---------- phone footer: the feed list, which lives in the folded-away sidebar on a desktop ----------
 if screen == "papu":

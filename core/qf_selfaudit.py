@@ -1998,9 +1998,15 @@ def persist_and_grade(store, m, now_ms: int, daily_plan: dict | None = None) -> 
                 final_status = "SCENARIO A TARGET HIT"
             else:
                 final_status = "CLOSED"
+            plan_payload = row.get("payload") or {}
             transition_payload = {
-                **(row.get("payload") or {}),
-                **outcome,
+                **plan_payload,
+                # The grade reports projected_close, projected_high,
+                # projected_low and scenario_b_target as plain prices. The
+                # contract validator reads the locked plan's {"price": ...}
+                # levels, so a grade value never replaces a structured one.
+                **{key: value for key, value in outcome.items()
+                   if not isinstance(plan_payload.get(key), dict)},
                 "invalidation_a_close_ms": (
                     outcome.get("invalidation_a_close_ms")
                     or outcome.get("invalidation_close_ms")),

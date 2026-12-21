@@ -809,3 +809,43 @@
   8. Plan approved accuracy upgrades (PS/Fund/DIR/1d vol).
 - Verdict: Display/DB live=YES on quant-ezzyeak (split-key UI bug);
   Hands-off auto=YES (VM 2s writes); Benchmark-ready=HOLD (5.2/10).
+
+## 2026-12-21 23:17 UTC / 2026-12-22 04:17 PKT - PR 51 Final State
+- CI on bd74a85 (PR #51): 1791 pass, 1 fail, 2 xfail (Py 3.11.18).
+- Lone fail: test_worker_rebuilds_an_unavailable_current_horizon.
+- Cause: locked qf_selfaudit refuses replacing anchored v0 row.
+- Split-key fix (uncommitted): QF_TURSO_* > ~/.qf_env > TURSO_*.
+- Core files: core/store.py, app.py, tests/test_store.py,
+  tests/test_app_smoke.py, tests/test_qf_horizons.py.
+- Tests: 6/6 cred pass; full 1799 pass, 1 fail, 6 skip, 2 xfail.
+- LOCK=True; core/qf_horizons.py SHA prefix: 8af39ec8.
+- Live DB quant-ezzyeak (host_sha10=014ef014fc, RO):
+  1h 295sc DIR 51.9% b68c/o 47.8/71.9% | id=455 lag 0.03m.
+  4h 124sc DIR 45.2% b68c/o 45.5/69.1% | id=452 lag 0.03m.
+  1d 20sc  DIR 40.0% b68c/o 36.8/68.4% | id=428 lag 56.03m.
+  1w 2sc DIR 2/2 id=427 | 1M 0sc id=104 (0 dup active errors).
+- 9 cats (n=410): PS/Fund 44.9% | LiqP 54.4% | Gamma 52.9%.
+- Verdict: Infra 9.0/10 | Acc 5.2/10 | GO update & merge PR #51.
+- Open: set QF_TURSO_* on hosted UI; check 1d 00:00Z/05:00P roll;
+  rotate RO token; fix stale worker v0 test separately later.
+
+## 2026-12-21 23:28 UTC / 2026-12-22 04:28 PKT
+- Hosted QF used shared TURSO_* and selected retired quantf-maddyk.
+- QF_TURSO_* was absent in hosted Streamlit; ~/.qf_env is Codespace-only.
+- QF route now reports source, backend, and host_sha10.
+- Shared fallback and retired DB routes now raise a red QF error.
+- upstream/main is 8f63f81 and does not contain ae6b715.
+- origin/main and upstream/main diverge by one commit each.
+- Rotate the ten owner-listed credentials; RO Turso exposure is confirmed.
+- Set hosted QF_TURSO_* to quant-ezzyeak with a read-only token.
+- See APPNOTES.md for secret routing and the live-QF runbook.
+
+## 2026-12-21 23:47 UTC / 2026-12-22 04:47 PKT
+- APPNOTES.md rebuilt; the malformed duplicate MEMORY tail was removed.
+- origin/main ae6b715 and upstream/main 8f63f81 diverge 1 commit each.
+- Inspect 8f63f81 before merging; it merges PR #51 and only adds MEMORY.
+- Load QF_TURSO_* from ~/.qf_env into hosted Streamlit Secrets.
+- Target quant-ezzyeak with a read-only token.
+- Rotate chat-exposed credentials; UPSTREAM_SYNC_TOKEN was not pasted.
+- Readiness: Infra 9.0/10 | Acc 5.2/10 | LOCK=True (8af39ec8).
+- See APPNOTES.md for routing details and the QF health runbook.

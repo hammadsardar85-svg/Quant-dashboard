@@ -5,7 +5,8 @@ import pytest
 from core import store as store_module
 from core.store import (
     QF_TURSO_KEYS, Store, _TursoConnection, normalize_turso_settings,
-    read_turso_env_file, resolve_qf_turso_settings,
+    qf_turso_connection_metadata, qf_turso_route_warning, read_turso_env_file,
+    resolve_qf_turso_settings,
     turso_settings_fingerprint,
 )
 
@@ -66,6 +67,32 @@ def test_qf_turso_settings_resolve_workspace_env_and_streamlit_secrets(
         QF_TURSO_KEYS[0]: "qf-secret-url",
         "section": {QF_TURSO_KEYS[1]: "qf-secret-token"},
     }) == ("qf-secret-url", "qf-secret-token")
+
+
+def test_qf_connection_metadata_contains_only_source_and_host_fingerprint():
+    metadata = qf_turso_connection_metadata(
+        ("libsql://qf-test-host.invalid/db", "dummy-token"),
+        "QF_TURSO_*",
+    )
+    assert metadata == {
+        "source": "QF_TURSO_*",
+        "host_sha10": "5ccaaec8e2",
+    }
+    assert "host" not in metadata
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({"source": "QF_TURSO_*", "host_sha10": "fe585cafc1"},
+         "retired_database"),
+        ({"source": "shared TURSO_* fallback", "host_sha10": "other"},
+         "shared_fallback"),
+        ({"source": "QF_TURSO_*", "host_sha10": "014ef014fc"}, None),
+    ],
+)
+def test_qf_route_warning_flags_retired_and_shared_routes(metadata, expected):
+    assert qf_turso_route_warning(metadata) == expected
 
 
 def test_read_turso_env_file_parses_only_private_exported_credentials(tmp_path):

@@ -543,3 +543,91 @@
   3. Add QF-only GH Actions rollover stopgap (dry-run first, no alerts).
   4. Audit OI/Fund/PS lag & 4h b68 9/16 vs 10/17 mismatch (read-only).
   5. Skip creating a new VM unless GH Actions stopgap falls short.
+
+## Quant Forecast Master Handover Snapshot
+## 2026-12-21 21:54 UTC / 2026-12-22 02:54 PKT
+
+### 1. Mission, Architecture & Fixed-Math Contract
+- Quant-dashboard uses app.py, Streamlit, and MCP closed by user.
+- Quant Forecast is isolated for 1h, 4h, 1d, 1w, 1M.
+- Core files: core/qf_horizons.py, core/qf_selfaudit.py.
+- Core files: core/qf_policy.py, core/framework_lock.json.
+- Tables: qf_horizon_plans, qf_calibration_state.
+- Sole writer: Google VM worker.
+- 2-min auto-deploy from main; do not add a second timer.
+- Production DB: quant-ezzyeak.
+- Production host_sha10: 014ef014fc.
+- Production url_sha10: 7acd5c94ef.
+- Codespace reads via ~/.qf_env with mode 600 only.
+- Never place token or DB URL in git or MEMORY.md.
+- Retired DB quantf-maddyk sha10=fe585cafc1.
+- Never touch live data in the retired DB.
+- All 9 factor_attribution categories use string labels.
+- Labels: "predicted correctly" or "misleading", not nested hit dicts.
+- Report timestamps in UTC and PKT, where PKT is UTC+5.
+
+### 2. Target Accuracy Benchmarks
+- Report DIR hit rate for 1h, 4h, 1d, 1w, 1M.
+- Report b68c/b68o/b95c/b95o from payload range_68/range_95.
+- Report invalidation wick rate and write lag.
+- Report hit rates for all 9 factor categories.
+- Influencer 1w volatility: Mon Mod / Tue High.
+- Influencer 1w volatility: Wed Ext / Thu High / Fri Mod.
+- Retired quantf-maddyk rating: 6.5/10, unverified live.
+
+### 3. Verified Environment, DB Identity & Lock State
+- origin/main: b2c8ba2; includes 36fa077 grading fix.
+- verify_framework_lock()['locked'] = True.
+- core/qf_horizons.py SHA-256:
+  8af39ec8f9efe853eeb275339af038b7ddd29e0416e79a070c26e4ed07ecc874
+- AUTO_CALIBRATION_ENABLED=False.
+- RECTIFICATION_APPLY_MODE=audit_only.
+- LEGACY_SIGMA_CALIBRATION_APPLY=False.
+- MAGNITUDE_SCALER_APPLY=False.
+- Old Codespace deleted; Dec 21 appends were lost.
+- This snapshot restores the handover record.
+
+### 4. Chronological Milestones
+- 36fa077 fixed contract-v1 grading crashes.
+- b2c8ba2 removed Scenario A close-through hard violation.
+- 178/178 tests passed.
+- Ezzam confirmed b2c8ba2 deployed on VM.
+- VM verify time: 2026-12-21 17:25 UTC.
+- Result: 0 restarts, 126 passes, 0 errors.
+- Result: 0 new contract rejections.
+- 1h/4h created 2-3s after open.
+- No ungraded production rows remained.
+- External RO scripts built in $HOME.
+- sha1 hashing fixed to sha256.
+
+### 5. Latest Live Baseline & Pending Audit
+- Ezzam quant-ezzyeak baseline date: 2026-12-21.
+- 1h=293, 4h=125, 1d=23.
+- Latest 1h id=451.
+- Live RO accuracy remains pending.
+- b68c/b68o/b95c/b95o remain pending.
+- 9-category rankings remain pending.
+- Recent misses remain pending.
+- 1w and 1d volatility rows remain pending.
+- Pending: first bash ~/qf_boot.sh run.
+
+### 6. Anomalies, Operations Health & Security
+- 19:06 UTC UI screenshots showed 1h/4h missing.
+- They matched retired quantf-maddyk, with act=0.
+- Confirm live VM DB through the RO audit.
+- First b2c8ba2 daily test: 1d rollover.
+- 2026-12-22 00:00 UTC / 05:00 PKT.
+- ~/qf_set_ro.sh sha1 bug fixed to sha256.
+- Rotate the RO token later; it appeared in chat text.
+- User next: bash ~/qf_set_ro.sh.
+- Then: bash ~/qf_boot.sh.
+- Commit MEMORY.md to main.
+- Audit all 9 categories on quant-ezzyeak.
+- Fix real accuracy/UI issues after data verification.
+- Discuss accuracy improvements with the user.
+
+### 7. Readiness Verdict
+- Display/DB live=YES on VM per Ezzam.
+- VM live status remains pending RO check.
+- Hands-off auto=YES: sole writer and 2-min deploy.
+- Benchmark-ready=HOLD pending first RO audit.

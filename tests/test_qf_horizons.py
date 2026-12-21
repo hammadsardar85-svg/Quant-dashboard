@@ -4827,6 +4827,48 @@ def test_refresh_grades_expired_horizon_before_creating_new_anchors(monkeypatch)
     store.close()
 
 
+def test_contract_v1_plan_grades_when_grade_levels_are_plain_prices(monkeypatch):
+    """Regression: the grade reports projected_close / scenario_b_target as plain
+    prices; merged over a contract-v1 plan they replaced its {"price": ...} levels
+    and the A/B validator crashed, aborting every grading pass."""
+    from core import qf_selfaudit
+    from core.store import Store
+
+    now = 1_700_100_000_000
+    open_ms, close_ms = qf_horizons.window_bounds("4h", now)
+    m = _market()
+    m.spot.frames["1h"] = pd.DataFrame({
+        "timestamp": [open_ms + i * HOUR for i in range(4)],
+        "open": [100.0] * 4, "high": [102.0] * 4,
+        "low": [98.0] * 4, "close": [100.0] * 4,
+    })
+    m.spot.frames["15m"] = _upsample_frame(m.spot.frames["1h"], HOUR, 900_000)
+    store = Store(":memory:")
+    payload = {
+        "available": True, "horizon": "4h", "created_ms": open_ms,
+        "ab_contract_version": 1,
+        "window_open_ms": open_ms, "window_close_ms": close_ms,
+        "origin": 100.0, "directional_regime": "bullish", "volatility_tier": "Low",
+        "projected_high": {"price": 105.0}, "projected_low": {"price": 95.0},
+        "projected_close": {"price": 104.0}, "invalidation": {"below": 90.0},
+        "primary_target_price": 104.0, "exact_target_price": 104.0,
+        "scenario_b_target": {"price": 96.0},
+    }
+    plan_id = store.put_qf_horizon_plan("4h", open_ms, close_ms, open_ms, 0, payload)
+    monkeypatch.setattr(qf_horizons, "build_horizon_bundle", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(qf_selfaudit, "record_audit_lesson", lambda **_kwargs: None)
+
+    result = qf_selfaudit.persist_and_grade(store, m, close_ms)
+
+    assert result["graded"] == [plan_id]
+    graded = store.qf_horizon_plan("4h", open_ms)
+    assert graded["scored_ms"] is not None
+    assert graded["outcome"]["verdict"] == "MISSED"
+    assert graded["payload"]["projected_close"] == {"price": 104.0}
+    assert graded["payload"]["scenario_b_target"] == {"price": 96.0}
+    store.close()
+
+
 def test_audit_team_rectifies_factor_sigma_and_drift_after_miss(monkeypatch):
     from core import qf_audit_team
     from core import qf_selfaudit

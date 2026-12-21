@@ -2616,17 +2616,39 @@ def test_active_horizon_selection_requires_covering_window_and_uses_latest_versi
     assert fallback["id"] == 3, "the latest valid plan remains visible after rollover"
 
 
-@pytest.mark.parametrize("status", ["SCENARIO A TARGET HIT", "SCENARIO B TARGET HIT"])
-def test_active_horizon_selection_accepts_target_hit_rows(status):
-    opened, closed = qf_horizons.window_bounds("1d", 1_700_100_000_000)
-    now_ms = opened + 12 * HOUR
+@pytest.mark.parametrize(
+    ("horizon", "status"),
+    [
+        ("1h", "SCENARIO A TARGET HIT"),
+        ("4h", "SCENARIO A TARGET HIT"),
+        ("1h", "SCENARIO B TARGET HIT"),
+        ("4h", "SCENARIO B TARGET HIT"),
+        ("1h", "STOPPED"),
+        ("4h", "CLOSED"),
+    ],
+)
+def test_current_short_horizon_target_and_terminal_rows_remain_selectable(horizon, status):
+    opened, closed = qf_horizons.window_bounds(horizon, 1_700_100_000_000)
+    now_ms = opened + (closed - opened) // 3
     row = {
-        "id": 4, "horizon": "1d", "window_open_ms": opened,
-        "window_close_ms": closed, "version": 4, "status": status,
-        "payload": {"available": True},
+        "id": 455 if horizon == "1h" else 452,
+        "horizon": horizon,
+        "window_open_ms": opened,
+        "window_close_ms": closed,
+        "version": 0,
+        "status": status,
+        "target_hit_ms": now_ms if "TARGET HIT" in status else None,
+        "payload": {
+            "available": True,
+            "origin": 44_895.1,
+            "projected_high": {"price": 45_044.88},
+            "projected_low": {"price": 44_578.67},
+            "projected_close": {"price": 44_938.29},
+        },
     }
 
-    assert panels.select_active_horizon_plan([row], "1d", opened, now_ms=now_ms) == row
+    assert panels.select_active_horizon_plan(
+        [row], horizon, opened, now_ms=now_ms) == row
 
 
 def test_active_horizon_selection_skips_unavailable_latest_and_keeps_closed_plan_fallback():

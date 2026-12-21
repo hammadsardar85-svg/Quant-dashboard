@@ -1,7 +1,118 @@
 from types import SimpleNamespace as NS
 
+import pytest
+
 from core import store as store_module
-from core.store import Store, _TursoConnection
+from core.store import (
+    QF_TURSO_KEYS, Store, _TursoConnection, normalize_turso_settings,
+    read_turso_env_file, resolve_qf_turso_settings,
+    turso_settings_fingerprint,
+)
+
+
+def test_turso_store_cache_identity_changes_with_database_or_token():
+    first = ("libsql://db-one", "token-one")
+    assert turso_settings_fingerprint(first) == turso_settings_fingerprint(first)
+    assert turso_settings_fingerprint(first) != turso_settings_fingerprint(
+        ("libsql://db-two", "token-one"))
+    assert turso_settings_fingerprint(first) != turso_settings_fingerprint(
+        ("libsql://db-one", "token-two"))
+    assert turso_settings_fingerprint(None) == "sqlite"
+    assert "token-one" not in turso_settings_fingerprint(first)
+
+
+def test_mapping_turso_settings_normalize_to_tuple_and_fingerprint_by_values():
+    settings = normalize_turso_settings({
+        "TURSO_DATABASE_URL": "libsql://db-one",
+        "TURSO_AUTH_TOKEN": "token-one",
+    })
+    assert settings == ("libsql://db-one", "token-one")
+    assert turso_settings_fingerprint(settings) != turso_settings_fingerprint(
+        ("libsql://db-two", "token-one"))
+    assert turso_settings_fingerprint(settings) != turso_settings_fingerprint(
+        ("libsql://db-one", "token-two"))
+    assert normalize_turso_settings(None) is None
+
+
+def test_qf_turso_settings_resolve_dedicated_environment_and_ignore_shared(monkeypatch):
+    monkeypatch.setenv(QF_TURSO_KEYS[0], "qf-url")
+    monkeypatch.setenv(QF_TURSO_KEYS[1], "qf-token")
+    monkeypatch.setenv("TURSO_DATABASE_URL", "dashboard-url")
+    monkeypatch.setenv("TURSO_AUTH_TOKEN", "dashboard-token")
+
+    assert resolve_qf_turso_settings() == ("qf-url", "qf-token")
+
+
+def test_qf_turso_settings_resolve_workspace_env_and_streamlit_secrets(
+    tmp_path, monkeypatch,
+):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "QF_TURSO_DATABASE_URL=qf-workspace-url\n"
+        "QF_TURSO_AUTH_TOKEN=qf-workspace-token\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(store_module, "_LOCAL_ENV_PATH", env_file)
+    for key in (*QF_TURSO_KEYS, "TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+
+    assert resolve_qf_turso_settings() == (
+        "qf-workspace-url", "qf-workspace-token")
+
+    monkeypatch.setattr(store_module, "_LOCAL_ENV_PATH", tmp_path / "missing.env")
+    for key in QF_TURSO_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    assert resolve_qf_turso_settings({
+        QF_TURSO_KEYS[0]: "qf-secret-url",
+        "section": {QF_TURSO_KEYS[1]: "qf-secret-token"},
+    }) == ("qf-secret-url", "qf-secret-token")
+
+
+def test_read_turso_env_file_parses_only_private_exported_credentials(tmp_path):
+    assert read_turso_env_file(tmp_path / "missing.qf_env") is None
+    env_file = tmp_path / ".qf_env"
+    env_file.write_text(
+        "export TURSO_DATABASE_URL='libsql://db.example'\n"
+        "export TURSO_AUTH_TOKEN='not-a-real-token'\n"
+        "echo ignored\n",
+        encoding="utf-8",
+    )
+    env_file.chmod(0o600)
+
+    assert read_turso_env_file(env_file) == (
+        "libsql://db.example", "not-a-real-token")
+
+    env_file.chmod(0o644)
+    with pytest.raises(PermissionError):
+        read_turso_env_file(env_file)
+
+
+def test_readonly_direct_store_accepts_explicit_turso_settings(tmp_path, monkeypatch):
+    seen = []
+
+    class Connection:
+        def close(self):
+            pass
+
+    def connect(*args, **kwargs):
+        seen.append((args, kwargs))
+        return Connection()
+
+    monkeypatch.setattr(store_module, "libsql", NS(connect=connect))
+    store = Store(
+        tmp_path / "readonly.sqlite",
+        readonly=True,
+        direct=True,
+        settings_override=("libsql://db.example", "not-a-real-token"),
+    )
+    try:
+        assert store.backend == "turso"
+        assert store.direct is True
+        assert seen == [
+            (("libsql://db.example",), {"auth_token": "not-a-real-token"})
+        ]
+    finally:
+        store.close()
 
 
 def test_turso_connection_reopens_and_retries_an_expired_stream(monkeypatch):

@@ -74,7 +74,9 @@ from core.indicators.early_warning import early_warnings
 from core.indicators.forecast import desk_forecast
 from core.store import (
     TURSO_KEYS, Store, read_turso_env_file, resolve_qf_store_settings,
-    resolve_qf_turso_settings, resolve_turso_settings,
+    qf_turso_connection_metadata, qf_turso_route_warning,
+    resolve_qf_turso_settings,
+    resolve_turso_settings,
     turso_settings_fingerprint,
 )
 from core.indicators.trade_map import map_trade
@@ -112,15 +114,19 @@ def _streamlit_secrets() -> dict:
         return {}
 
 
-def _qf_turso_settings() -> tuple[str, str] | None:
+def _resolve_qf_turso_connection() -> tuple[tuple[str, str] | None, str]:
     if os.environ.get("TI_OFFLINE_FIXTURES") == "1":
-        return None
+        return None, "unconfigured"
     secrets = _streamlit_secrets()
     return resolve_qf_store_settings(
         resolve_qf_turso_settings(secrets),
         lambda: read_turso_env_file(pathlib.Path.home() / ".qf_env"),
         lambda: resolve_turso_settings(secrets),
     )
+
+
+def _qf_turso_settings() -> tuple[str, str] | None:
+    return _resolve_qf_turso_connection()[0]
 
 
 def _turso_secrets() -> dict[str, str]:
@@ -178,13 +184,6 @@ def _qf_readonly_store(settings_fingerprint: str):
         qf_store.close()
         raise RuntimeError("Read-only Quant Forecast Turso connection is unavailable.")
     return qf_store
-
-
-def _live_qf_store():
-    settings = _qf_turso_settings()
-    if settings is None:
-        return None
-    return _qf_readonly_store(turso_settings_fingerprint(settings))
 
 
 def _live_store():
@@ -1488,25 +1487,56 @@ if screen == "qf":
     _qf_plan_store = store
     _qf_store_open_error = None
     try:
-        _readonly_qf_store = _live_qf_store()
-        if _readonly_qf_store is not None:
-            _qf_plan_store = _readonly_qf_store
+        _qf_settings, _qf_source = _resolve_qf_turso_connection()
+    except Exception as e:  # noqa: BLE001 - malformed private settings are not a missing plan
+        _qf_settings, _qf_source = None, "unconfigured"
+        _qf_store_open_error = type(e).__name__
+        st.error(
+            "Could not resolve the read-only Quant Forecast store "
+            f"({_qf_store_open_error}); current plan freshness is unknown."
+        )
+    _qf_route = qf_turso_connection_metadata(_qf_settings, _qf_source)
+    try:
+        if _qf_settings is not None:
+            _qf_plan_store = _qf_readonly_store(
+                turso_settings_fingerprint(_qf_settings))
     except Exception as e:  # noqa: BLE001 - mark live plan state unknown, never imply worker is late
         _qf_store_open_error = type(e).__name__
         st.error(
             "Could not open the read-only Quant Forecast store "
             f"({_qf_store_open_error}); current plan freshness is unknown."
         )
-    _qf_store_sync_failed = False
-    try:
-        # Bypass the general dashboard sync throttle so worker writes are visible on this view's rerun.
-        _qf_plan_store.sync()
-    except Exception as e:  # noqa: BLE001 - never silently present a possibly stale horizon snapshot
-        _qf_store_sync_failed = True
+    _qf_backend = (
+        "unavailable" if _qf_store_open_error is not None else _qf_plan_store.backend
+    )
+    st.caption(
+        "QF database route: "
+        f"source={_qf_route['source']} · backend={_qf_backend} · "
+        f"host_sha10={_qf_route['host_sha10']}"
+    )
+    _qf_route_warning = qf_turso_route_warning(_qf_route)
+    if _qf_route_warning == "retired_database":
         st.error(
-            "Could not refresh stored horizon plans from Turso "
-            f"({type(e).__name__}); current plan freshness is unknown."
+            "QF is routed to retired quantf-maddyk. Set QF_TURSO_* in hosted "
+            "Streamlit Secrets to the quant-ezzyeak read-only database."
         )
+    elif _qf_route_warning == "shared_fallback":
+        st.error(
+            "QF is using shared TURSO_* credentials, which may point to the "
+            "legacy dashboard database. Set QF_TURSO_* in hosted Streamlit "
+            "Secrets to the quant-ezzyeak read-only database."
+        )
+    _qf_store_sync_failed = False
+    if _qf_store_open_error is None:
+        try:
+            # Bypass the dashboard sync throttle for current worker writes.
+            _qf_plan_store.sync()
+        except Exception as e:  # noqa: BLE001 - never present a stale snapshot as current
+            _qf_store_sync_failed = True
+            st.error(
+                "Could not refresh stored horizon plans from Turso "
+                f"({type(e).__name__}); current plan freshness is unknown."
+            )
     _qf_horizon_label = st.segmented_control(
         "Quant Forecast horizon",
         ["1-Hour", "4-Hour", "1-Day (24h)", "1-Week", "1-Month"],
@@ -1533,6 +1563,11 @@ if screen == "qf":
         st.warning("Turso sync failed; any displayed plan may be from the last local Store snapshot.")
     for _existing_horizon in ("1M", "1w", "1d", "4h", "1h"):
         _existing_open = qf_horizons.candle_open_ms(_existing_horizon, now_ms)
+        if _qf_store_open_error is not None:
+            _qf_query_errors.append(
+                f"{_existing_horizon}: {_qf_store_open_error}")
+            _qf_query_error_horizons.add(_existing_horizon)
+            continue
         try:
             _existing_rows = _qf_plan_store.qf_horizon_plans(
                 horizon=_existing_horizon, limit=100)

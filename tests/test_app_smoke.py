@@ -98,11 +98,13 @@ def test_the_store_exposes_every_method_the_page_calls():
     ("qf_settings", "private_settings", "shared_settings", "expected", "called"),
     [
         (("qf-url", "qf-token"), ("private-url", "private-token"),
-         ("shared-url", "shared-token"), ("qf-url", "qf-token"), []),
+         ("shared-url", "shared-token"),
+         (("qf-url", "qf-token"), "QF_TURSO_*"), []),
         (None, ("private-url", "private-token"), ("shared-url", "shared-token"),
-         ("private-url", "private-token"), ["private"]),
+         (("private-url", "private-token"), "~/.qf_env"), ["private"]),
         (None, None, ("shared-url", "shared-token"),
-         ("shared-url", "shared-token"), ["private", "shared"]),
+         (("shared-url", "shared-token"), "shared TURSO_* fallback"),
+         ["private", "shared"]),
     ],
 )
 def test_qf_settings_follow_isolated_source_precedence(
@@ -123,6 +125,17 @@ def test_qf_settings_follow_isolated_source_precedence(
     )
     assert settings == expected
     assert fallback_called == called
+
+
+def test_qf_screen_shows_nonsecret_route_caption(app):
+    at = visit(app, "qf")
+    captions = [item.value for item in at.caption]
+    assert any(
+        "source=unconfigured" in text
+        and "backend=sqlite" in text
+        and "host_sha10=unavailable" in text
+        for text in captions
+    )
 
 
 def test_the_page_renders_with_no_exception(app):

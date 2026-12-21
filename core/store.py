@@ -17,6 +17,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from typing import Any, ClassVar
+from urllib.parse import urlsplit
 
 # Live Recon anchors were pinned before every category had a war room. They carry over as "live",
 # and re-running this on every open is harmless: both statements skip rows already copied.
@@ -263,14 +264,37 @@ def resolve_qf_store_settings(
     qf_settings: object,
     private_fallback: Callable[[], object],
     shared_fallback: Callable[[], object],
-) -> tuple[str, str] | None:
+) -> tuple[tuple[str, str] | None, str]:
     dedicated = normalize_turso_settings(qf_settings, QF_TURSO_KEYS)
     if dedicated is not None:
-        return dedicated
+        return dedicated, "QF_TURSO_*"
     private = normalize_turso_settings(private_fallback())
     if private is not None:
-        return private
-    return normalize_turso_settings(shared_fallback())
+        return private, "~/.qf_env"
+    shared = normalize_turso_settings(shared_fallback())
+    if shared is not None:
+        return shared, "shared TURSO_* fallback"
+    return None, "unconfigured"
+
+
+def qf_turso_connection_metadata(
+    settings: tuple[str, str] | None,
+    source: str,
+) -> dict[str, str]:
+    try:
+        host = urlsplit(settings[0]).hostname if settings else None
+    except ValueError:
+        host = None
+    host_sha10 = hashlib.sha256(host.encode("utf-8")).hexdigest()[:10] if host else "unavailable"
+    return {"source": source, "host_sha10": host_sha10}
+
+
+def qf_turso_route_warning(metadata: Mapping[str, str]) -> str | None:
+    if metadata.get("host_sha10") == "fe585cafc1":
+        return "retired_database"
+    if metadata.get("source") == "shared TURSO_* fallback":
+        return "shared_fallback"
+    return None
 
 
 def turso_settings_fingerprint(settings: tuple[str, str] | None) -> str:

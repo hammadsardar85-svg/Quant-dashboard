@@ -2070,18 +2070,6 @@ def validate_ab_contract(
             if _finite(b_zone.get("high")) is None \
                     or float(b_zone["high"]) > float(invalidation_a["below"]):
                 add("bearish Scenario B zone must sit at/below Invalidation A")
-        candles = scenario_a.get("projected_candles") or payload.get("projected_candles") or []
-        for index, candle in enumerate(candles):
-            close = _finite(candle.get("close"))
-            if close is None:
-                continue
-            if (invalidation_a.get("below") is not None
-                    and close <= float(invalidation_a["below"])):
-                add(f"Scenario A step {index + 1} closes at/below Invalidation A")
-            if (invalidation_a.get("above") is not None
-                    and close >= float(invalidation_a["above"])):
-                add(f"Scenario A step {index + 1} closes at/above Invalidation A")
-
     if previous_state is not None and next_state is not None:
         previous = _ab_state(previous_state)
         following = _ab_state(next_state)

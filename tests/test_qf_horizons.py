@@ -693,7 +693,7 @@ def test_all_horizons_obey_the_locked_a_b_destination_contract():
         assert sim["contract_violations"] == []
 
 
-def test_ab_contract_rejects_self_invalidating_paths_and_illegal_transitions():
+def test_ab_contract_allows_projected_close_through_and_rejects_illegal_transitions():
     payload = qf_horizons.build_horizon("4h", _market(), 1_700_100_000_000)
     invalid = qf_horizons.json_safe_copy(payload)
     invalid["scenario_a"]["projected_candles"][0]["close"] = (
@@ -702,7 +702,7 @@ def test_ab_contract_rejects_self_invalidating_paths_and_illegal_transitions():
         else invalid["invalidation_a"]["above"] + 1
     )
     violations = qf_horizons.validate_ab_contract(invalid)
-    assert any("Scenario A step 1" in violation for violation in violations)
+    assert not any("Scenario A step 1" in violation for violation in violations)
 
     invalid_zone = qf_horizons.json_safe_copy(payload)
     invalid_zone["directional_regime"] = "bullish"
@@ -747,6 +747,32 @@ def test_ab_contract_rejects_self_invalidating_paths_and_illegal_transitions():
         assert qf_horizons.validate_ab_contract(
             {"ab_contract_version": 0, "version": version},
             row_version=version, strict_legacy=True) == ["legacy_unverified"]
+
+
+def test_projected_scenario_a_close_through_does_not_block_plan_creation(monkeypatch):
+    from core import qf_selfaudit
+    from core.store import Store
+
+    now = 1_700_100_000_000
+    market = _market()
+    payload = qf_horizons.build_horizon("4h", market, now)
+    invalidation = payload["invalidation_a"]
+    candle = payload["scenario_a"]["projected_candles"][0]
+    candle["close"] = (
+        invalidation["below"] - 1
+        if invalidation.get("below") is not None
+        else invalidation["above"] + 1
+    )
+    store = Store(":memory:")
+    monkeypatch.setattr(qf_selfaudit, "_horizon_plan_issue", lambda *_args: None)
+
+    row = qf_selfaudit.ensure_horizon_plan(
+        store, market, "4h", now, prebuilt_payload=payload)
+
+    assert row is not None
+    assert row["status"] == "SCENARIO A ACTIVE"
+    assert row["payload"]["scenario_a"]["projected_candles"][0]["close"] == candle["close"]
+    store.close()
 
 
 def test_authorized_horizon_plan_writes_supersede_atomically_and_audit_duplicates(

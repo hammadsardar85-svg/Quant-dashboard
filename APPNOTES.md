@@ -291,3 +291,19 @@ Table fields: ALL n/win%/mean bps/PF; HIGH n/DIR%/win%/mean/PF.
 
 - Dec 19+ does not pass tradable net edge on any measured cohort.
 - Papu source audit and test result: [PAPU_AUDIT.md](./PAPU_AUDIT.md).
+
+## 2026-12-22 20:00Z / 2026-12-23 01:00P Audit
+- Read-only live check captured at 20:09Z/01:09P; route and lock pass.
+- 1h/4h rolled at 20:00Z with 0.06m lag; 1d/1w lag was 0.05m.
+- All five horizons had one active row and zero duplicates.
+- 1M id=104 remains active with its 14002.88m lag visible.
+- No new contract violations since the 20:00Z rollover.
+- Dec 19+ 1h neutral cohort: 23 rows, -26.0 gross bps.
+- Skipping neutral leaves 69 rows at +2.6 gross bps, below fees.
+- Dec 19+ 4h skip-neutral: 15 rows, +8.4 gross,
+  +4.4 maker-net, -1.6 taker-net.
+- Dec 19+ 1d has only three outcomes; directional conclusion is weak.
+- Formula and factor details are in [MEMORY.md](./MEMORY.md).
+- [SOLVED] Local lifecycle fix is `e9bb71f`; PR/deploy remain pending.
+- [NOT SOLVED] Directional edge remains open; key rotation is deferred.
+- Prior `papu_cloud.yml` check: `gh_unavailable=true`.

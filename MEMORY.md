@@ -849,3 +849,511 @@
 - Rotate chat-exposed credentials; UPSTREAM_SYNC_TOKEN was not pasted.
 - Readiness: Infra 9.0/10 | Acc 5.2/10 | LOCK=True (8af39ec8).
 - See APPNOTES.md for routing details and the QF health runbook.
+
+## Quant Forecast Finalized Handover (PR #53 Live)
+## 2026-12-22 00:04 UTC / 2026-12-22 05:04 PKT
+
+### 1. Mission & Fixed-Math Governance
+- QF (1h/4h/1d/1w/1M) isolated math; zero MCP; no auto-recal.
+- App never auto-prompts; human + analyst review logs first.
+- Locked: core/qf_horizons.py, qf_selfaudit.py, qf_policy.py,
+  framework_lock.json (SHA prefix 8af39ec8, LOCK=True).
+- AUTO_CAL=False; RECT=audit_only; SIGMA/MAG_SCALER=False.
+
+### 2. Verified Live Production Route
+- PR #53 merged to upstream/main as dca9b77 (+401/-41, 8 files).
+- Live UI caption confirmed on Streamlit Cloud:
+  source=QF_TURSO_* | backend=turso | host_sha10=014ef014fc.
+- Retired quantf-maddyk (fe585cafc1) no longer hit by QF UI.
+
+### 3. Live UI Checkpoints (2026-12-22 05:00 PKT Rollover)
+- All 5 tabs visible (1h/4h/1d/1w/1M); zero missing warnings.
+- 4h (01:00-05:00P): Bearish, Scen A TARGET HIT, dst 44665.13.
+- 1h (05:00-06:00P): Bullish, Scen A, dst 45077.03, inv 44609.
+
+### 4. Baseline Benchmarks & Rating (Pre-Rollover 22:10Z Audit)
+- Infra: 9.0/10 | Accuracy: 5.2/10 (benchmark HOLD).
+- 1h 295sc DIR 51.9% b68c/o 47.8/71.9% lag 0.03m.
+- 4h 124sc DIR 45.2% b68c/o 45.5/69.1% lag 0.03m.
+- 1d 20sc  DIR 40.0% b68c/o 36.8/68.4% lag 56.03m.
+- 9 cats (n=410): PS/Fund 44.9% | LiqP 54.4% | Gamma 52.9%.
+
+### 5. Security, Open Items & Readiness Verdict
+- ROTATE ALL EXPOSED KEYS (incl quant-ezzyeak RO JWT echoed).
+- Check 1d rollover 12-22 00:00Z/05:00P (first b2c8ba2 daily).
+- Run tomorrow's RO audit + logs before any math proposals.
+- Fix stale test_worker_rebuilds_an_unavailable_current_horizon.
+- Verdict: Display/DB live=YES | Auto VM=YES | Bench=HOLD.
+
+## 2026-12-22 17:43Z / 22:43P Live Turso Handover
+
+### 1. Mission & Fixed-Math Governance
+- Source: live Turso quant-ezzyeak,
+  host_sha10=014ef014fc.
+- `LOCK=True` for core/qf_horizons.py, SHA-256 prefix `8af39ec8`;
+  `LEAK=false` in `/tmp/qf_audit_report.txt`.
+- Audit-only governance remains: no auto-recalibration, no self-prompt,
+  and no proposal-to-write path.
+- PR #53 doc state remains dca9b77; no commit or push was created.
+
+### 2. Benchmarks vs Actuals
+- 1h direction 51.0%; 4h direction 45.0%; 1d direction 50.0%.
+- 68% close band coverage: 1h 48.3%, 4h 35.9%, 1d 29.2%.
+- 1d rollover write lag dropped to 0.05m from 56.03m.
+- The 95% close band is 83.8%, 62.6%, and 62.5% by horizon.
+
+### 3. Ratings
+- Infra 9.2/10 | Accuracy 5.0/10 | Benchmark HOLD.
+- 1d lag recovery supports Infra; low b68c supports Accuracy HOLD.
+- Live route, direct mode, lock, and leak checks passed.
+
+### 4. Latest Factors, Volatility, Stops & Band Audit
+- Worst/best 9-factor: 1h Price Structure 43.17% / Liquidation 53.65%;
+  4h Funding 32.82% / Liquidation 49.17%;
+  1d Dealer/Liquidation 33.33% / Price Structure 52.38%;
+  1w OI 14.29% / Taker Delta 57.14%.
+- 1D_VOL last 7d: 2026-12-16 through 2026-12-22, widths
+  5.85%-7.52%, tiers High or Very High.
+- Contract stopped: 469 exact_destination_miss at 08:00Z/13:00P;
+  461 exact_destination_miss at 02:00Z/07:00P;
+  468 exact_destination_miss at 08:00Z/13:00P;
+  390 volatility_overestimate at 2026-12-19 20:00Z/01:00P.
+- `b68o` formula check pending: the script consumed persisted
+  `b68_orig_hit`, but `_band_origin_hit` tested
+  `abs(realized_close-origin) <= half-width`, not origin-in-band.
+  95% origin-distance semantics produce 98-100% here.
+
+### 5. Open Actions
+- Rotate all exposed credentials, including the quant-ezzyeak RO JWT.
+- Verify Wed 2026-12-23 00:00Z / 05:00P 1d rollover and 0.05m lag.
+- Hold math unchanged until a separate-window review is approved.
+- Separate 1w macro/correlation and SL-TP overlay review; do not mix
+  horizons or activate automatic calibration.
+
+### 6. Verification & Handover
+- Live audit source: `/tmp/qf_full_audit.py`;
+  report `/tmp/qf_audit_report.txt`.
+- Direct Turso, read-only Store, framework lock, and leak grep passed.
+- Git state was clean when this handover was appended.
+
+## 2026-12-22 18:10Z / 23:10P Remaining Diagnostics
+
+### 1. Live Proof & Governance
+- Live route: backend=turso, direct=True,
+  host_sha10=014ef014fc.
+- Framework lock: LOCK=True;
+  core/qf_horizons.py SHA-256 prefix=8af39ec8.
+- No worker once run, no Turso write, and no locked math edit.
+- `AUTO_CALIBRATION_ENABLED` remains disabled.
+
+### 2. CONTRACT VIOLATION Findings
+- Trigger: core/qf_selfaudit.py:1739-1741 calls
+  stop_on_contract_violation(); it saves `violations` in the
+  outcome merge, not in the payload.
+- Grading trigger: core/qf_selfaudit.py:2038-2044 also changes
+  the final status and outcome when transition validation fails.
+- Payload `contract_violations` is empty because these stopped
+  states store the reason in `outcome.contract_violations`.
+- 469 1h v0 2026-12-22 08:00Z/13:00P lag=0.03m:
+  A TARGET HIT -> B TARGET HIT; exact_destination_miss.
+- 461 1h v0 2026-12-22 02:00Z/07:00P lag=0.03m:
+  A TARGET HIT -> B TARGET HIT; exact_destination_miss.
+- 468 4h v0 2026-12-22 08:00Z/13:00P lag=0.03m:
+  A TARGET HIT -> B TARGET HIT; exact_destination_miss.
+- 390 4h v0 2026-12-19 20:00Z/2026-12-20 01:00P:
+  lag=0.21m; A TARGET HIT -> B ACTIVE;
+  volatility_overestimate.
+- All four are RULE_BUG verdicts, not real forecast anomalies:
+  the outcome grading is valid, but the illegal transition
+  transition rule fired incorrectly or caught a stale state.
+
+### 3. Band Formula & Clean Metrics
+- Audit lines 315-340 compute `orig_hit` with
+  `_band_origin_hit`, not origin containment.
+- `_band_origin_hit` tests
+  `abs(realized_close-origin) <= (high-low)/2`.
+- `_band_contains` tests `low <= realized_close <= high`.
+- This is why the old 71.9% b68o report differs from a simple
+  33.0% origin-in-band reading.
+- Live origin containment: 68% origin=39.7/31.0/21.1%;
+  95%=100.0% for 1h/4h/1d.
+- A prior 98.4% b95o sample and the live 92.7% 1h reading both
+  use the persisted close-distance reading:
+  with 95% width, most closes remain within half-width of origin.
+- Clean, non-SUPERSEDED, scored-only table:
+  1h n315 DIR51.1 HIT76 MET2 MISSED206 INV31
+  b68c48.6 b68o71.1 b95c84.1 b95o92.7 H74.9 L47.9.
+  4h n113 DIR45.1 HIT19 MET0 MISSED78 INV16
+  b68c41.6 b68o63.7 b95c72.6 b95o83.2 H55.8 L23.0.
+  1d n19 DIR47.4 HIT3 MET0 MISSED14 INV2
+  b68c31.6 b68o63.2 b95c73.7 b95o84.2 H21.1 L15.8.
+
+### 4. Context Blanks & UTC/PKT Bounds
+- Newest-20 blank context:
+  1h top_down20/20 daily20/20 lock20/20 gamma20/20 liq14/20.
+  4h top_down20/20 daily20/20 lock20/20 gamma20/20 liq10/20.
+  1d top_down17/20 daily20/20 lock16/20 gamma20/20 liq2/20.
+- top_down_velocity_context=LIVE_BLANK_BUG.
+- daily_velocity_block=INTENTIONAL_OPTIONAL.
+- directional_lock=LIVE_BLANK_BUG.
+- gamma_pin_strike=LEGACY_ONLY.
+- liquidation_zones=LIVE_BLANK_BUG.
+- Latest 1h/4h/1d/1w/1M window, projected H/L/C, and target_hit
+  epoch-ms bounds pass UTC+PKT validation; zero double-shift.
+- 1d active target_hit_ms is inside window:
+  2026-12-22 02:23Z/07:23P.
+
+### 5. Open Actions
+- Accuracy, contract transition, and b68o formula remain unresolved.
+- 1d Wed rollover watch: 2026-12-23 00:00Z/05:00P.
+- Rotate exposed keys including the quant-ezzyeak RO JWT.
+- Review 1w macro/correlation separately from SL-TP overlay.
+- Do not mutate locked math or calibration state.
+
+### 6. Verification
+- Live `/tmp/qf_full_audit.py` diagnostics passed core route checks.
+- `LEAK=false`; LF=true; appended lines <80 chars.
+- PR #53/dca9b77 state remains unchanged; no commit or push.
+
+## 2026-12-22 18:23Z / 23:23P Working Snapshot
+
+### 1. Live Route & Lock
+- backend=turso; direct=True; host_sha10=014ef014fc.
+- verify_framework_lock(): LOCK=True.
+- core/qf_horizons.py SHA-256 prefix: 8af39ec8.
+- No Turso write or worker once; no math or policy edit.
+
+### 2. Contract Root Cause
+- core/qf_selfaudit.py:1720-1741 validated then refused transitions.
+- 469: 08:02:02Z/13:02:02P; A HIT -> B HIT; Scenario B target
+  is projected for 2026-12-22 13:45Z/18:45P.
+- 461: 02:14:01Z/07:14:01P; A HIT -> B HIT; target is
+  projected for 2026-12-22 12:15Z/17:15P.
+- 468: 08:16:02Z/13:16:02P; A HIT -> B HIT; target is
+  projected for 2026-12-22 20:10Z/01:10P.
+- 390: 20:01:01Z/01:01:01P; A HIT -> B ACTIVE; target is
+  projected for 2026-12-19 22:50Z/2026-12-20 03:50P.
+- Exact outcome reason for all four is an illegal A-to-B transition.
+- Scenario B was either recovery=true or false, but no separate
+  Scenario B activation timestamp was persisted.
+
+### 3. Five Optional Context Fields
+- gamma_pin_strike: core/qf_horizons.py:3654-3655:
+  OPTIONAL_SPARSE.
+- daily_velocity_block: core/qf_horizons.py:3785-3788:
+  OPTIONAL_SPARSE.
+- top_down_velocity_context: core/qf_horizons.py:3165,
+  3680; build_horizon resets context at 3123:
+  INTENTIONALLY_DISABLED.
+- directional_lock: core/qf_horizons.py:3659-3660:
+  INTENTIONALLY_DISABLED.
+- liquidation_zones: core/qf_horizons.py:3562-3564,
+  3753-3754: OPTIONAL_SPARSE.
+
+### 4. Center Bias and Clean Scored Metrics
+- Clean b68c/b68o: 1h 48.6/71.1; 4h 41.6/63.7;
+  1d 31.6/63.2.
+- True origin in 68% band: 1h 39.7%; 4h 31.0%; 1d 21.1%.
+- True origin in 95% band: 100.0% for 1h/4h/1d.
+- 1h actual-minus-projected mean/median: +0.484/+0.532%.
+- 1h projected-minus-origin mean/median: -0.519/-0.569%.
+- 1h actual-minus-origin mean/median: -0.035/+0.008%.
+- 4h actual-minus-projected: +1.444/+1.334%;
+  projected-minus-origin: -1.694/-1.391%;
+  actual-minus-origin: +0.083/+0.040%.
+- 1d actual-minus-projected: +5.195/+4.937%;
+  projected-minus-origin: -5.194/-4.654%;
+  actual-minus-origin: +0.011/-0.046%.
+- H/L formula uses 0.5% or range-tolerance at
+  core/qf_selfaudit.py:559-564.
+
+### 5. Open Items and Rollovers
+- Rotate exposed credentials, including quant-ezzyeak RO JWT.
+- 4h rollover: 2026-12-22 20:00Z / 2026-12-23 01:00P.
+- 1d rollover: 2026-12-23 00:00Z / 05:00P.
+- Contract transition, accuracy, and b68o formulas remain open.
+
+## 2026-12-22 18:36Z / 23:36P Locked-Core Root Cause
+
+### 1. Live Route and Scope
+- backend=turso; direct=True; host_sha10=014ef014fc.
+- verify_framework_lock(): LOCK=True; QFH=8af39ec8.
+- Read-only direct Turso inspection; no code or math was changed.
+- One unified math core remains the strategy; keep per-horizon
+  audit sections and logs separate.
+
+### 2. Ten-Day UTC Cohorts
+- Each row: date, n, mean projected-origin %, mean actual-origin %,
+  origin-in-range_68 %, direction-hit %.
+- 1h:
+  12-13 n24 -0.491 -0.001 16.7 54.2
+  12-14 n24 -0.762 -0.164 8.3 62.5
+  12-15 n24 -0.595 -0.129 12.5 62.5
+  12-16 n24 -0.754 -0.022 12.5 45.8
+  12-17 n24 -0.452 +0.077 41.7 50.0
+  12-18 n24 -0.524 +0.085 37.5 50.0
+  12-19 n24 +0.050 +0.121 100.0 58.3
+  12-20 n24 -0.076 -0.055 100.0 54.2
+  12-21 n24 -0.211 -0.125 100.0 54.2
+  12-22 n18 -0.058 +0.004 100.0 33.3
+- 4h:
+  12-13 n6 -0.919 -0.002 33.3 33.3
+  12-14 n6 -1.280 -0.660 0.0 83.3
+  12-15 n6 -1.181 -0.512 0.0 66.7
+  12-16 n6 -1.498 -0.084 16.7 50.0
+  12-17 n6 -0.983 +0.308 50.0 50.0
+  12-18 n6 -1.108 +0.336 33.3 50.0
+  12-19 n6 +0.023 +0.486 100.0 83.3
+  12-20 n6 +0.007 -0.225 100.0 50.0
+  12-21 n6 -0.274 -0.499 100.0 33.3
+  12-22 n4 +0.041 +0.292 100.0 50.0
+- 1d:
+  12-13 n1 -3.843 -0.046 0.0 100.0
+  12-14 n1 -3.931 -3.916 0.0 100.0
+  12-15 n1 -4.490 -3.132 0.0 100.0
+  12-16 n1 -4.654 -0.582 0.0 100.0
+  12-17 n1 -3.783 +1.800 0.0 0.0
+  12-18 n1 -3.938 +2.011 0.0 0.0
+  12-19 n1 -0.294 +2.927 100.0 0.0
+  12-20 n1 -0.741 -1.359 100.0 100.0
+  12-21 n1 +0.034 -2.994 100.0 100.0
+  12-22 no scored row; active projection is +0.506%.
+- Large 1d bearish forecasts cluster on Dec 13-18; actuals
+  diverged on Dec 17-18. Threshold counts: 1d <= -2% is 15/19;
+  1h <= -0.3% is 213/315.
+- Older vs Dec 22 means: 1h projected/actual -0.547/-0.037%
+  vs -0.058/+0.004%; 4h -1.758/+0.074% vs
+  +0.041/+0.292%. Dec 22 1d has no scored cohort row.
+- Newest 1d rows, open date, id, projected-origin, net drift,
+  IV skew, regime:
+  12-22 id457 +0.506 +0.193 7.56 bullish (unscored)
+  12-21 id428 +0.034 -0.035 11.13 neutral
+  12-20 id396 -0.741 -0.156 6.68 bearish
+  12-19 id363 -0.294 -0.158 17.78 bearish
+  12-18 id332 -3.938 -0.206 14.82 bearish
+  12-17 id301 -3.783 -0.051 24.15 bearish
+  12-16 id270 -4.654 -0.219 25.28 bearish
+  12-15 id239 -4.490 -0.328 17.10 bearish
+  12-14 id208 -3.931 -0.200 15.32 bearish
+  12-13 id176 -3.843 -0.200 14.84 bearish
+  `directional_lean` is absent in these payloads.
+
+### 3. Locked Math Findings
+- Net score: core/qf_horizons.py:3240-3243 clips factor score
+  plus calibration drift bias.
+- Per-step drift: core/qf_horizons.py:3282-3284 is
+  net_score * drift_scale * velocity_expansion_factor *
+  0.45 * sigma. Independent horizons set drift_scale=1.
+- Log path: core/qf_horizons.py:3365-3367 adds innovations,
+  per-step drift, and triggered jumps.
+- Skew innovations are re-centered and variance-normalized at
+  core/qf_horizons.py:177-184; skew is not a second mean drift.
+- Representative endpoint is scaled to the Monte Carlo median:
+  core/qf_horizons.py:3392-3422. Projected close is its last
+  candle close at :3524-3525. No second origin offset is added.
+- `range_68` / `range_95` are endpoint percentiles at
+  core/qf_horizons.py:3566,3573-3575 and :3711-3712;
+  they follow the forecast distribution, not origin-centered bands.
+- Scenario A target equals projected close at
+  core/qf_horizons.py:1147-1148. Distance is
+  (projected_close-origin)/origin; early wick touches are clamped
+  to window close by core/qf_selfaudit.py:1683-1704.
+- Dec 15 benchmark remains important: screenshot at 05:33 PKT
+  captured high $59,672.51, close $52,739.41, low $52,739.40,
+  and invalidation $61,167.31 during the crash.
+- Preserve crash sensitivity while improving non-crash accuracy.
+
+### 4. A-HIT to B Lifecycle and Clocks
+- Monitor returns terminal A-HIT rows early at
+  core/qf_selfaudit.py:1617-1621.
+- Grading later prioritizes invalidation breach and can choose
+  Scenario B at :1994-2000; transition validation then uses the
+  old A-HIT row state at :2030-2044.
+- The validator correctly rejects A-HIT -> B; the grading
+  lifecycle incorrectly tries it after a persisted A target latch.
+- Rows 469/461 persist A target_hit_ms at 08:02:02Z and
+  02:14:01Z; their scored outcomes have exact_target_touch_ms=None,
+  while `scenario_b_recovery=True`.
+- Current B target t_ms values are 08:52:30Z/13:52:30P
+  and 02:52:30Z/07:52:30P. Windows close at 09:00Z/03:00Z.
+- Therefore the reported 13:45Z/12:15Z values are not reproduced
+  as UTC in current rows; actual projected B target clocks are
+  within their windows. The B target inherits projected low/high
+  time at core/qf_horizons.py:1124-1137.
+- Commit b2c8ba2 (Dec 21 17:25Z) removed projected-candle-close
+  invalidation rejection from contract validation; it did not
+  change forecast formulas. Dec 22 1h/4h projections improved,
+  but this alone does not establish commit causality.
+
+### 5. Next Steps
+- Design one unified math fix and walk-forward backtest before
+  changing any locked core; audit each horizon separately.
+- Rotate exposed credentials, including the read-only JWT.
+- Watch 4h 2026-12-22 20:00Z/2026-12-23 01:00P and
+  1d 2026-12-23 00:00Z/05:00P rollovers.
+- No implementation, lock update, commit, or push yet.
+- `LEAK=false`; no secret values are stored in these docs.
+
+## 2026-12-22 18:48Z / 23:48P Two-Book Handover
+- Live RO route verified: Turso direct, expected host fingerprint,
+  `LOCK=True`, and `QFH=8af39ec8`.
+- Generated [APP_AUDIT.md](./APP_AUDIT.md) for app, route,
+  display, token, worker-clock, and lifecycle issues.
+- Generated [QF_ACCURACY_AUDIT.md](./QF_ACCURACY_AUDIT.md)
+  with separate fixed-math cohorts for all five horizons.
+- Read-only generator:
+  [run_qf_audit_books.py](./scripts/run_qf_audit_books.py).
+| Horizon | Dec 18 origin in r68 | Dec 19 origin in r68 |
+|---|---:|---:|
+| 1h | 9/24 (37.5%) | 24/24 (100%) |
+| 4h | 2/6 (33.3%) | 6/6 (100%) |
+| 1d | 0/1 (0%) | 1/1 (100%) |
+- 1w and 1M did not open new windows on Dec 18 or Dec 19;
+  no daily cliff claim is supported for those horizons.
+- `id=332` was created Dec 18 00:00:02Z before the 01:33Z
+  independent-horizon commit; its stored drift scale was 1.15.
+- `id=363` was created Dec 19 00:00:03Z after the Dec 18
+  code changes; its stored drift scale was 1.00.
+- The Dec 18 -> 19 sequence also includes calibration-access,
+  MC-direction, projected-close, and contract changes.
+- This is a code-change boundary plus changed inputs, not proof
+  of one causal commit; controlled replay is needed to isolate it.
+- `id=332` sigma first step=.01283922; baseline=.01426580;
+  expected step sigma=.01618526.
+- `id=363` sigma first step=.01137929; baseline=.01137929;
+  expected step sigma=.01274258.
+- Velocity expansion changed 1.1781 -> 1.0033; net drift
+  changed -0.206 -> -0.158; drift bias was 0 on both rows.
+- `range_68` moved from 41675.26-44391.49 to
+  44218.83-46891.88; origin moved 44816.40 -> 45717.70.
+- The current drift expression multiplies by `np.asarray(sigmas)`
+  at [qf_horizons.py](core/qf_horizons.py#L3284).
+- Current calibration state is dated Dec 16 00:00:03Z;
+  row-level calibration timestamp/source is not persisted.
+- Exact rule: 1h uses 2 closed 15m or 1 closed 1h candle;
+  4h/1d use 2 closed 1h or 1 closed 4h candle.
+- 1w uses 1 closed daily candle; 1M uses 1 closed weekly candle.
+  Wick-only touches are warnings; no extra level buffer applies.
+- Draft locked-core fix: preserve A-HIT before grading selects
+  B; validate A-HIT -> A-HIT as terminal.
+- Close-based A -> B is already enforced; add a wick-only
+  regression test when locked-core work is approved.
+- Both confirmed invalidations already terminate as DOUBLE FAILURE.
+- Added the requested QF hold message in
+  [app.py](./app.py) and a smoke test.
+- Pending: locked-core A-HIT -> B sign-off and exposed-key rotation.
+- No locked file, Turso row, worker, commit, or push was changed.
+
+## 2026-12-22 19:25Z / 2026-12-23 00:25P Handover
+- Live proof: Turso, direct=True, host_sha10=014ef014fc.
+- Framework lock is true; `qf_horizons.py` remains 8af39ec8.
+- `b8b4c26` and `0ed9f6e` are in local history; HEAD is 0ed9f6e.
+- `core/qf_selfaudit.py:1991` now preserves persisted A-HIT before
+  later invalidation grading; no math, lock, or close rule changed.
+- A-HIT terminal, wick-only, and close-confirmed double-failure
+  coverage passed with the full 231-test focused suite.
+- Generated [APP_AUDIT.md](./APP_AUDIT.md) and
+  [QF_ACCURACY_AUDIT.md](./QF_ACCURACY_AUDIT.md) using
+  [run_qf_audit_books.py](./scripts/run_qf_audit_books.py).
+- Live price/timeline rows below use the report's 19:25Z snapshot.
+  Active count is 1 and duplicate count is 0 for each horizon.
+- 1h id482: O=45290.00 H=45429.53 L=45012.24 C=45244.32.
+  r68=44933.16-45522.19; r95=44574.52-45800.51.
+  A above=45710.93; B below=45290.00; target=-0.101%.
+  Window 19:00-20:00Z / 00:00-01:00P; create lag=0.03m.
+  H=19:52Z/00:52P; L=19:17Z/00:17P; C=20:00Z/01:00P.
+  Target hit=19:03Z/00:03P; UTC/PKT offset passes.
+- 4h id478: O=45538.00 H=45830.38 L=44934.86 C=45629.63.
+  r68=44956.00-46233.80; r95=44245.02-46878.62.
+  A below=44636.63; B above=45538.00; target=+0.201%.
+  Window 16:00-20:00Z / 21:00-01:00P; create lag=0.03m.
+  H=19:50Z/00:50P; L=17:00Z/22:00P; C=20:00Z/01:00P.
+- 1d id457: O=45026.60 H=45832.68 L=43958.70 C=45254.56.
+  r68=43600.87-46985.28; r95=41780.58-48601.99.
+  A below=42670.74; B above=45026.60; target=+0.506%.
+  Window Dec 22 00:00-Dec 23 00:00Z / 05:00P daily;
+  create lag=0.05m. H=22:00Z/03:00P; L=08:00Z/13:00P.
+  C=Dec 23 00:00Z/05:00P; target hit=02:23Z/07:23P.
+- 1w id427: O=46416.30 H=50497.19 L=42700.57 C=47134.81.
+  r68=42357.84-51955.81; r95=37637.16-56889.09.
+  A below=39763.57; B above=46416.30; target=+1.548%.
+  Window Dec 21-28 00:00Z / 05:00P; create lag=0.05m.
+  H=Dec 26 08:00Z/13:00P; L=Dec 23 08:00Z/13:00P.
+  C=Dec 28 00:00Z/05:00P.
+- 1M id104: O=47627.80 H=50247.07 L=37138.43 C=38968.79.
+  r68=29598.33-49436.36; r95=21814.84-63894.17.
+  A above=66766.93; B below=47627.80; target=+3.797%.
+  Window Dec 1-Jan 1 00:00Z / 05:00P; lag=14002.88m.
+  H=Dec 17 17:22Z/22:22P; L and C=Jan 1 00:00Z/05:00P.
+- Strict timeline result: H/L clocks are inside their windows.
+  Projected C equals window close on all horizons, so strict
+  interior checks fail; all UTC-to-PKT deltas are exactly +5h.
+- 1M price check also fails: target direction/order and target
+  versus projected close do not match. No new contract violations
+  were found since Dec 22 18:36Z.
+- Factor checks: no null, NaN, or missing scores in newest rows.
+  No stuck category in 1h/4h/1d/1w; 1M has one row only.
+- Dec 19+ scored cohorts, ordered 1h / 4h / 1d:
+  n=91/22/3; DIR=50.5/54.5/66.7%; HIT/MET/MISSED/INV=
+  28/0/58/5, 6/0/13/3, 1/0/2/0.
+  b68c=73.6/77.3/66.7%; b68o-half=75.8/72.7/66.7%;
+  origin-in-r68=100/100/100%; b95c=91.2/95.5/100%.
+  H=79.1/59.1/0%; L=71.4/31.8/33.3%.
+  projected-origin=-0.076/-0.059/-0.334%;
+  actual-origin=-0.009/-0.012/-0.475%.
+  Dec 19+ 1w/1M have no scored rows.
+- Prepare a PR from this uncommitted lifecycle fix; consolidate
+  `b8b4c26` only if needed. Do not deploy before review.
+- [NOT SOLVED] Key rotation, deployment, strict clock findings,
+  1M price checks, and broader accuracy remain open.
+
+## 2026-12-22 19:44Z / 2026-12-23 00:44P Edge Handover
+- `scripts/run_qf_audit_books.py` now accepts H/L/C timestamps
+  on inclusive window boundaries and retains the +5h check.
+- Live clock summary: 1h/4h/1d/1w PASS; 1M clocks PASS with
+  its 14002.88m creation lag still reported.
+- 1M id104 version1 was created 2026-12-10 17:22Z/22:22P.
+  Origin=47627.80; projected close=38968.79;
+  range_68=29598.33-49436.36.
+- Top-level primary_target_price=49436.36; exact target=38968.79.
+  `scenario_a_plan` is absent; stored `scenario_a` target is
+  38968.79 BEARISH. `scenario_b_plan` target is 70044.09 BULLISH.
+- Status is SCENARIO A ACTIVE; expires 2027-01-01 00:00Z/05:00P.
+  Verdict: LEGACY_PRE_DEC18_ROW, not LIVE_GENERATOR_BUG.
+- Current `qf_horizons.py:1147` derives the Scenario A primary
+  target from projected close; the stored row predates Dec 18.
+- Tail rates below are lower/upper breaches, as percentages.
+  Targets are about 16% each for 68%, and 2.5% each for 95%.
+
+|H|cohort|n|68lo/hi %|95lo/hi %|
+|---|---|---:|---|---|
+|1h|pre-Dec 19|225|6.7/55.1|1.3/17.3|
+|1h|Dec 19+|91|13.2/13.2|3.3/5.5|
+|4h|pre-Dec 19|91|5.5/53.8|0.0/22.0|
+|4h|Dec 19+|22|13.6/9.1|0.0/4.5|
+|1d|pre-Dec 19|16|6.2/62.5|0.0/18.8|
+|1d|Dec 19+|3|0.0/33.3|0.0/0.0|
+
+- Fee-net return: projected direction, entry=origin, exit=realized
+  close, less 10 bps round-trip fee.
+- High conviction: >=0.30% absolute forecast move on 1h/4h;
+  >=1.00% on 1d.
+- Columns: ALL n/win%/mean bps/PF; HIGH n/DIR%/win%/mean/PF.
+
+|H|cohort|ALL n/win/mean/PF|HIGH n/DIR/win/mean/PF|
+|---|---|---|---|
+|1h|pre-Dec 19|225/43.6/-5.4/.804|203/51.7/43.3/-5.2/.808|
+|1h|Dec 19+|91/33.0/-14.3/.503|11/27.3/9.1/-30.4/.012|
+|4h|pre-Dec 19|91/50.5/5.6/1.089|87/41.4/49.4/1.7/1.026|
+|4h|Dec 19+|22/31.8/-23.0/.592|4/25.0/0.0/-78.8/0.000|
+|1d|pre-Dec 19|16/50.0/68.4/1.487|16/43.8/50.0/68.4/1.487|
+|1d|Dec 19+|3/33.3/-162.1/.206|0/NA/NA/NA/NA|
+
+- Dec 19+ does not pass tradable net edge on any measured horizon.
+- Papu audit: [PAPU_AUDIT.md](./PAPU_AUDIT.md); 22 tests passed.
+- Last papu/ commit is 4dab409, dated 2026-12-15.
+- Top risks: stale source, local SQLite fallback, two-hour schedule,
+  and a hard gate on all five active QF windows.
+- No Papu cycle ran; this audit made no Papu/Turso writes.
+- [SOLVED] Local A-HIT -> B lifecycle fix awaits PR.
+- [NOT SOLVED] Key rotation remains deferred by user.

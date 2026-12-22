@@ -113,3 +113,12 @@ GitHub Actions workflow.
 
 At the start of future chats, paste this `APPNOTES.md` and the latest
 section of `MEMORY.md`.
+
+## Finalized Operational State (2026-12-22 05:04 PKT)
+- PR #53 merged at dca9b77; hosted QF UI verified live on
+  quant-ezzyeak (source=QF_TURSO_*, host_sha10=014ef014fc).
+- Auto-recalibration remains LOCKED (no self-prompting).
+- All math changes require human + analyst audit sign-off.
+- Daily audit: bash ~/qf_boot.sh + /tmp/qf_full_audit.py (RO).
+- Never save secrets in git, MEMORY.md, APPNOTES.md, or Turso.
+- Next chat: paste APPNOTES.md + MEMORY.md tail + audit log.

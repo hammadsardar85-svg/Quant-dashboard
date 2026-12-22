@@ -849,3 +849,38 @@
 - Rotate chat-exposed credentials; UPSTREAM_SYNC_TOKEN was not pasted.
 - Readiness: Infra 9.0/10 | Acc 5.2/10 | LOCK=True (8af39ec8).
 - See APPNOTES.md for routing details and the QF health runbook.
+
+## Quant Forecast Finalized Handover (PR #53 Live)
+## 2026-12-22 00:04 UTC / 2026-12-22 05:04 PKT
+
+### 1. Mission & Fixed-Math Governance
+- QF (1h/4h/1d/1w/1M) isolated math; zero MCP; no auto-recal.
+- App never auto-prompts; human + analyst review logs first.
+- Locked: core/qf_horizons.py, qf_selfaudit.py, qf_policy.py,
+  framework_lock.json (SHA prefix 8af39ec8, LOCK=True).
+- AUTO_CAL=False; RECT=audit_only; SIGMA/MAG_SCALER=False.
+
+### 2. Verified Live Production Route
+- PR #53 merged to upstream/main as dca9b77 (+401/-41, 8 files).
+- Live UI caption confirmed on Streamlit Cloud:
+  source=QF_TURSO_* | backend=turso | host_sha10=014ef014fc.
+- Retired quantf-maddyk (fe585cafc1) no longer hit by QF UI.
+
+### 3. Live UI Checkpoints (2026-12-22 05:00 PKT Rollover)
+- All 5 tabs visible (1h/4h/1d/1w/1M); zero missing warnings.
+- 4h (01:00-05:00P): Bearish, Scen A TARGET HIT, dst 44665.13.
+- 1h (05:00-06:00P): Bullish, Scen A, dst 45077.03, inv 44609.
+
+### 4. Baseline Benchmarks & Rating (Pre-Rollover 22:10Z Audit)
+- Infra: 9.0/10 | Accuracy: 5.2/10 (benchmark HOLD).
+- 1h 295sc DIR 51.9% b68c/o 47.8/71.9% lag 0.03m.
+- 4h 124sc DIR 45.2% b68c/o 45.5/69.1% lag 0.03m.
+- 1d 20sc  DIR 40.0% b68c/o 36.8/68.4% lag 56.03m.
+- 9 cats (n=410): PS/Fund 44.9% | LiqP 54.4% | Gamma 52.9%.
+
+### 5. Security, Open Items & Readiness Verdict
+- ROTATE ALL EXPOSED KEYS (incl quant-ezzyeak RO JWT echoed).
+- Check 1d rollover 12-22 00:00Z/05:00P (first b2c8ba2 daily).
+- Run tomorrow's RO audit + logs before any math proposals.
+- Fix stale test_worker_rebuilds_an_unavailable_current_horizon.
+- Verdict: Display/DB live=YES | Auto VM=YES | Bench=HOLD.

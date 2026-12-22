@@ -1652,12 +1652,21 @@ if screen == "qf":
                 _qf_plan_store, _qf_horizon, now_ms)
             if _qf_sim.get("auto_recovery"):
                 panels.render(panels.qf_auto_recovery_notice_html())
-            if ("DOUBLE FAILURE" in str(_qf_sim["plan_status"]).upper()
-                    or "DOUBLE INVALIDATION" in str(_qf_sim["plan_status"]).upper()
-                    or "CONTRACT VIOLATION" in str(_qf_sim["plan_status"]).upper()
-                    or str(_qf_sim["plan_status"]).upper() == "STAND ASIDE"
-                    or ((_qf_sim.get("outcome") or {}).get("double_invalidated")
-                        and str(_qf_sim["plan_status"]).upper() == "INVALIDATED")):
+            _qf_status = str(_qf_sim["plan_status"]).upper()
+            _qf_outcome = _qf_sim.get("outcome") or {}
+            _qf_both_invalidated = (
+                _qf_outcome.get("double_invalidated") is True
+                or "DOUBLE FAILURE" in _qf_status
+                or "DOUBLE INVALIDATION" in _qf_status
+            )
+            if _qf_both_invalidated:
+                st.error(
+                    "Both Scenario A and Scenario B are invalidated. No new trade "
+                    "levels until the anchor is reached, the next window issues "
+                    "fresh levels, or admin recalibrates."
+                )
+            elif ("CONTRACT VIOLATION" in _qf_status
+                  or _qf_status == "STAND ASIDE"):
                 st.error("The locked plan is stopped and flat; no directional scenario is active.")
 
             panels.render(panels.qf_horizon_decision_html(_qf_sim, now_ms=now_ms))

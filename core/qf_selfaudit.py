@@ -1988,6 +1988,8 @@ def persist_and_grade(store, m, now_ms: int, daily_plan: dict | None = None) -> 
             status = str(row.get("status") or "").upper()
             if was_superseded:
                 final_status = "SUPERSEDED"
+            elif status == "SCENARIO A TARGET HIT":
+                final_status = status
             elif outcome.get("double_invalidated"):
                 final_status = "DOUBLE FAILURE"
             elif outcome.get("invalidation_a_breached"):

@@ -1586,6 +1586,53 @@ def test_four_hour_open_does_not_double_invalidate_before_scenario_b_activates()
     store.close()
 
 
+def test_scenario_a_wick_only_invalidation_does_not_activate_scenario_b():
+    from core import qf_selfaudit
+    from core.store import Store
+
+    market = _market()
+    now = 1_700_100_000_000
+    opened, closed = qf_horizons.window_bounds("4h", now)
+    market.spot.frames["1h"] = pd.DataFrame({
+        "timestamp": [opened],
+        "open": [100.0],
+        "high": [101.0],
+        "low": [94.0],
+        "close": [100.0],
+    })
+    market.spot.frames["4h"] = pd.DataFrame(
+        columns=["timestamp", "open", "high", "low", "close"])
+    market.spot.last = 100.0
+    payload = {
+        "available": True,
+        "horizon": "4h",
+        "created_ms": opened,
+        "origin": 100.0,
+        "directional_regime": "bullish",
+        "projected_high": {"price": 105.0},
+        "projected_low": {"price": 90.0},
+        "projected_close": {"price": 104.0},
+        "invalidation": {"below": 95.0},
+        "invalidation_a": {"below": 95.0},
+        "invalidation_b": {"above": 110.0},
+        "scenario_b_target": {"price": 120.0, "name": "projected_high"},
+    }
+    store = Store(":memory:")
+    store.put_qf_horizon_plan(
+        "4h", opened, closed, opened, 0, payload,
+        status="SCENARIO A ACTIVE",
+    )
+
+    row, event = qf_selfaudit.monitor_horizon_plan(
+        store, market, "4h", opened + HOUR)
+
+    assert event is None
+    assert row["status"] == "SCENARIO A ACTIVE"
+    assert row["outcome"]["invalidation_wick_touched"] is True
+    assert row["outcome"].get("scenario_b_activated_ms") is None
+    store.close()
+
+
 def test_daily_live_overlay_preserves_fixed_four_hour_pkt_grid():
     now = 1_700_100_000_000
     opened, closed = qf_horizons.window_bounds("1d", now)
@@ -3939,6 +3986,80 @@ def test_double_invalidation_is_audited_without_self_repair_or_calibration_write
     reanchor_alerts = store.market_alerts_keyed(
         f"qf-horizon:1d:{opened}:v1:DOUBLE_INVALIDATION_REANCHOR", limit=5)
     assert reanchor_alerts == []
+    store.close()
+
+
+@pytest.mark.parametrize(
+    "later_flags",
+    [
+        {"invalidation_a_breached": True, "scenario_b_recovery": True},
+        {
+            "double_invalidated": True,
+            "invalidation_a_breached": True,
+            "scenario_b_recovery": True,
+        },
+    ],
+)
+def test_grading_keeps_persisted_a_target_hit_terminal(monkeypatch, later_flags):
+    from core import qf_selfaudit
+    from core.store import Store
+
+    market = _market()
+    now = 1_700_100_000_000
+    opened, closed = qf_horizons.window_bounds("4h", now)
+    store = Store(":memory:")
+    payload = {
+        "available": True,
+        "horizon": "4h",
+        "created_ms": opened,
+        "origin": 100.0,
+        "directional_regime": "bullish",
+        "projected_high": {"price": 110.0},
+        "projected_low": {"price": 90.0},
+        "projected_close": {"price": 105.0},
+        "exact_target_price": 105.0,
+        "invalidation": {"below": 95.0},
+        "invalidation_b": {"above": 115.0},
+        "scenario_b_plan": {
+            "target": {"price": 90.0, "name": "projected_low"},
+        },
+    }
+    plan_id = store.put_qf_horizon_plan(
+        "4h", opened, closed, opened, 0, payload,
+        status="SCENARIO A TARGET HIT",
+    )
+    target_hit_ms = opened + HOUR
+    store.update_qf_horizon_plan(
+        plan_id,
+        "SCENARIO A TARGET HIT",
+        target_hit_ms,
+        {"target_hit": True, "scenario_a_hit": True},
+        target_hit_ms=target_hit_ms,
+    )
+
+    def later_grade(_row, _frames):
+        return {
+            **later_flags,
+            "verdict": "INVALIDATED",
+            "target_hit": False,
+            "direction_hit": False,
+            "target_hit_ms": None,
+            "lesson": "A later breach cannot reopen a terminal A target.",
+            "root_cause": "post_target_breach",
+        }
+
+    monkeypatch.setattr(qf_selfaudit, "grade_horizon_forecast", later_grade)
+    monkeypatch.setattr(qf_horizons, "build_horizon_bundle", lambda *_a, **_k: {})
+    monkeypatch.setattr(qf_selfaudit, "record_audit_lesson", lambda **_kwargs: None)
+
+    result = qf_selfaudit.persist_and_grade(store, market, closed)
+
+    graded = store.qf_horizon_plan("4h", opened)
+    assert result["graded"] == [plan_id]
+    assert graded["status"] == "SCENARIO A TARGET HIT"
+    assert graded["outcome"]["scenario_state"] == "SCENARIO A TARGET HIT"
+    assert "contract_violations" not in graded["outcome"]
+    assert graded["target_hit_ms"] == target_hit_ms
     store.close()
 
 

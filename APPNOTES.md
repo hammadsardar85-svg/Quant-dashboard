@@ -122,3 +122,172 @@ section of `MEMORY.md`.
 - Daily audit: bash ~/qf_boot.sh + /tmp/qf_full_audit.py (RO).
 - Never save secrets in git, MEMORY.md, APPNOTES.md, or Turso.
 - Next chat: paste APPNOTES.md + MEMORY.md tail + audit log.
+
+## 2026-12-22 22:43P Live Turso Sync
+- Live audit passed infra at 2026-12-22 17:43Z / 22:43P.
+- Route quant-ezzyeak host_sha10=014ef014fc; direct Turso RO.
+- `LOCK=True`, qf_horizons SHA-256 prefix `8af39ec8`, `LEAK=false`.
+- 1d rollover write lag: 0.05m, fixed from 56.03m.
+- `b68o` formula check remains pending for origin-distance semantics.
+- `MEMORY.md` synced with the six-section live handover entry.
+
+## 2026-12-22 18:10P Diagnostics Ledger
+- [SOLVED] Live Turso route:
+  backend=turso, direct=True, host_sha10=014ef014fc.
+- [SOLVED] Framework lock:
+  LOCK=True, 8af39ec8, with no locked-math edit.
+- [NOT SOLVED] Accuracy: clean 1h/4h/1d remain below benchmark.
+- [NOT SOLVED] Contract: 469, 461, 468, and 390 are RULE_BUG
+  illegal-transition findings; not real anomaly grading.
+- [NOT SOLVED] `b68o`: close-distance formula differs from true
+  origin-containment; exact formula audit remains open.
+- [SOLVED] UTC/PKT bounds: all five latest active rows pass,
+  including 1d target_hit_ms inside its window.
+- [SOLVED] `1d` lag: 0.05m fixed; next rollover
+  2026-12-23 00:00Z/05:00P is watch only.
+- [NOT SOLVED] Context fields:
+  top-down/directional/liquidation LIVE_BLANK_BUG findings;
+  gamma legacy; daily velocity optional.
+- [NOT SOLVED] Exposed credential rotation, including the
+  quant-ezzyeak RO JWT.
+- [INITIATED] Separate 1w macro/correlation and SL-TP review.
+- [NOT SOLVED] Automatic accuracy or contract remediation:
+  audit-only governance remains enforced.
+
+## 2026-12-22 18:23P Final Root-Cause Ledger
+- [SOLVED] Live proof: Turso direct RO route and framework lock.
+- [SOLVED] UTC/PKT bounds: latest five horizons pass.
+- [NOT SOLVED] Contract transition: four RULE_BUG rows remain.
+- [NOT SOLVED] Accuracy: clean 1h/4h/1d scored rows remain below
+  their benchmark bands.
+- [NOT SOLVED] `b68o`: close-distance formula remains distinct
+  from true origin-containment.
+- [INITIATED] Context-key investigation completed; remediation
+  is not started.
+- [NOT SOLVED] Key rotation for exposed credentials.
+- [INITIATED] 4h watch for 2026-12-22 20:00Z/01:00P.
+- [INITIATED] 1d rollover watch for 2026-12-23 00:00Z/05:00P.
+- [SOLVED] No code, test, workflow, locked-math, or calibration
+  changes were made.
+
+## Side Notes (Under Discussion Only)
+- Influencer Monday quant and confluence puzzle ideas are under
+  discussion only.
+- Possible signals include L/S ratio, order book, funding,
+  relief-pump calls, and trap calls.
+- A separate UI/Papu idea could show plain-English hourly puzzle
+  summaries later.
+- Dec 15 crash benchmark: 05:33 PKT screenshot recorded high
+  $59,672.51, close $52,739.41, low $52,739.40,
+  invalidation $61,167.31.
+- Possible session blocks: Overnight, Asia, spot CVD, Europe,
+  US cash, and post-event.
+- Future Papu role: desk analyst reads locked QF 1h-1M and
+  confluences to assess market behavior.
+- Papu work is NOT started until base QF accuracy is fixed.
+- This is NOT in development. Do NOT touch locked QF math.
+- No implementation, calibration, or workflow change is approved.
+
+## 2026-12-22 19:25Z / 2026-12-23 00:25P Audit
+- [SOLVED] A-HIT grading guard is local; all 231 focused tests pass.
+- [SOLVED] Framework lock remains true; QFH is 8af39ec8.
+- [INITIATED] Prepare a PR for the lifecycle fix; b8b4c26 is an
+  ancestor of 0ed9f6e.
+- [NOT SOLVED] VM/Streamlit deployment and live trading validation.
+- [NOT SOLVED] Accuracy: Dec 19+ DIR is 50.5/54.5/66.7% for
+  1h/4h/1d; b68c is 73.6/77.3/66.7%.
+- [NOT SOLVED] Strict clock audit: H/L are inside; projected C
+  timestamps equal window close on all horizons.
+- [NOT SOLVED] 1M row has 14002.88m create lag and target-order
+  and target-match failures.
+- [SOLVED] No new contract violations since 2026-12-22 18:36Z.
+- [SOLVED] Nine factor categories have no null, NaN, or missing
+  scores; the single 1M row cannot establish stuck values.
+- [NOT SOLVED] Rotate exposed keys; deploy and verify live behavior.
+
+## 2026-12-22 18:36Z / 23:36P Status Ledger
+- [SOLVED] Live route and framework lock verified:
+  direct Turso RO, host fingerprint, LOCK=True.
+- [SOLVED] b68o discrepancy identified: persisted `b68o` measures
+  close-to-origin within half band width, not origin containment.
+- [NOT SOLVED] Correcting the b68o definition or reported metric.
+- [SOLVED] Five blank keys classified in source; some are
+  deliberately empty, others optional/sparse.
+- [SOLVED] Prior LIVE_BLANK_BUG labels were superseded by code
+  trace: parent context and directional lock are intentionally off.
+- [SOLVED] Current 1h B target projection times are inside each
+  window; earlier out-of-window UTC claim is not reproduced.
+- [INITIATED] Ten-day cohorts show bearish projected drift
+  concentrated Dec 13-18; Dec 22 1h/4h means improved.
+- [NOT SOLVED] Drift/bias correction; design one shared math fix
+  and test with walk-forward before implementation.
+- [NOT SOLVED] A-HIT -> B grading lifecycle; monitor A-HIT is
+  terminal, but grade can select Scenario B after invalidation.
+- [NOT SOLVED] Accuracy and band coverage remain below target.
+- [NOT SOLVED] Exposed credential rotation, including RO JWT.
+- [NOT SOLVED] Documentation-only git commit and push.
+- [INITIATED] Watch 4h 20:00Z/01:00P and 1d
+  2026-12-23 00:00Z/05:00P rollovers.
+
+## Finalized Governance and Two-Book Split
+- Self-prompting is strictly NOT allowed.
+- One fixed math and framework serves `1h`, `4h`, `1d`, `1w`,
+  and `1M`; no per-horizon custom math.
+- Audit each horizon separately in `QF_ACCURACY_AUDIT.md`.
+- App/DB/UI/token bugs belong strictly in `APP_AUDIT.md`.
+- Futures prep: A -> B needs a significant confirmed candle close,
+  never a wick-only touch.
+- Close rules: 1h uses 2 closed 15m or 1 closed 1h candle.
+- Close rules: 4h uses 2 closed 1h or 1 closed 4h candle.
+- Close rules: 1d uses 2 closed 1h or 1 closed 4h candle.
+- Close rules: 1w uses 1 closed daily candle; 1M uses 1 closed
+  weekly candle. Breaches use the exact level; no extra buffer.
+- Both invalidated hold: "Both Scenario A and Scenario B are
+  invalidated. No new trade levels until the anchor is reached,
+  the next window issues fresh levels, or admin recalibrates."
+- [SOLVED] Read-only generator and both audit books are in place.
+- [SOLVED] QF-only hold notice is smoke-tested.
+- [NOT SOLVED] A-HIT -> B grading lifecycle remains locked-core work.
+- [NOT SOLVED] Exposed-key rotation remains open.
+- [NOT SOLVED] Accuracy remediation awaits approved walk-forward tests.
+- Preserve the [SOLVED]/[INITIATED]/[NOT SOLVED] ledger above.
+- Preserve Side Notes: Papu, session blocks, and Dec 15 crash benchmark.
+
+## 2026-12-22 19:44Z / 2026-12-23 00:44P Edge Audit
+- [SOLVED] Close-boundary clocks now accept projected C at window_close.
+- [SOLVED] 1h/4h/1d/1w timelines pass; 1M lag remains visible.
+- [SOLVED] 1M id=104 is LEGACY_PRE_DEC18_ROW, not a live bug.
+- It expires 2027-01-01 00:00Z/05:00P; status is A ACTIVE.
+- Top-level target=49436.36; projected and exact close=38968.79.
+- Nested A target=38968.79 BEARISH; B target=70044.09 BULLISH.
+- `scenario_a_plan` is absent; stored plan is `scenario_a`.
+- Current generator line 1147 sets A primary target from projected C.
+- [SOLVED] A-HIT -> B is fixed locally, pending PR and deployment.
+- [NOT SOLVED] Key rotation stays deferred by user.
+- Tail rates use deduplicated non-SUPERSEDED scored rows only.
+- Tail targets: 68% lower/upper near 16% each; 95% near 2.5% each.
+
+|H|cohort|n|68lo/hi %|95lo/hi %|
+|---|---|---:|---|---|
+|1h|pre-Dec 19|225|6.7/55.1|1.3/17.3|
+|1h|Dec 19+|91|13.2/13.2|3.3/5.5|
+|4h|pre-Dec 19|91|5.5/53.8|0.0/22.0|
+|4h|Dec 19+|22|13.6/9.1|0.0/4.5|
+|1d|pre-Dec 19|16|6.2/62.5|0.0/18.8|
+|1d|Dec 19+|3|0.0/33.3|0.0/0.0|
+
+Fee-net uses projected direction and a 10 bps round-trip fee.
+High-conviction thresholds are 0.30% for 1h/4h and 1.00% for 1d.
+Table fields: ALL n/win%/mean bps/PF; HIGH n/DIR%/win%/mean/PF.
+
+|H|cohort|ALL n/win/mean/PF|HIGH n/DIR/win/mean/PF|
+|---|---|---|---|
+|1h|pre-Dec 19|225/43.6/-5.4/.804|203/51.7/43.3/-5.2/.808|
+|1h|Dec 19+|91/33.0/-14.3/.503|11/27.3/9.1/-30.4/.012|
+|4h|pre-Dec 19|91/50.5/5.6/1.089|87/41.4/49.4/1.7/1.026|
+|4h|Dec 19+|22/31.8/-23.0/.592|4/25.0/0.0/-78.8/0.000|
+|1d|pre-Dec 19|16/50.0/68.4/1.487|16/43.8/50.0/68.4/1.487|
+|1d|Dec 19+|3/33.3/-162.1/.206|0/NA/NA/NA/NA|
+
+- Dec 19+ does not pass tradable net edge on any measured cohort.
+- Papu source audit and test result: [PAPU_AUDIT.md](./PAPU_AUDIT.md).

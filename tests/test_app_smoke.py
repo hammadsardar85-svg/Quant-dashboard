@@ -845,6 +845,54 @@ def test_scenario_b_target_hit_propagates_status_outcome_and_display(app, monkey
     assert ctx == {}
 
 
+def test_qf_both_invalidated_shows_hold_message(app, monkeypatch):
+    from core import qf_horizons
+    from ui import charts
+
+    now_ms = int(time.time() * 1000)
+    window_open, window_close = qf_horizons.window_bounds("1d", now_ms)
+    payload = {
+        "available": True,
+        "horizon": "1d",
+        "window_open_ms": window_open,
+        "window_close_ms": window_close,
+        "origin": 47_580.1,
+        "directional_regime": "bearish",
+        "exact_target_price": 45_709.63,
+        "expected_close": 45_709.63,
+        "projected_high": {"price": 49_800.0, "t_ms": window_close},
+        "projected_low": {"price": 44_900.0, "t_ms": window_close},
+        "projected_close": {"price": 45_709.63, "t_ms": window_close},
+        "projected_candles": [],
+    }
+    outcome = {"double_invalidated": True}
+    row = {
+        "id": 10, "horizon": "1d", "window_open_ms": window_open,
+        "window_close_ms": window_close, "version": 0,
+        "status": "DOUBLE FAILURE", "payload": payload, "outcome": outcome,
+    }
+    monkeypatch.setattr(
+        Store, "qf_horizon_plans",
+        lambda _store, horizon=None, limit=100: [row] if horizon == "1d" else [],
+    )
+    monkeypatch.setattr(
+        qf_horizons, "has_perp_market_data", lambda _market: True)
+    monkeypatch.setattr(
+        charts, "render_qf_projected_candles_chart", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        charts, "render_qf_horizon_chart", lambda *_args, **_kwargs: None)
+
+    at = visit(app, "qf")
+
+    expected = (
+        "Both Scenario A and Scenario B are invalidated. No new trade levels "
+        "until the anchor is reached, the next window issues fresh levels, "
+        "or admin recalibrates."
+    )
+    assert not at.exception, [error.value for error in at.exception]
+    assert any(expected in item.value for item in at.error)
+
+
 def test_quant_forecast_query_failure_renders_error_without_halt(app, monkeypatch):
     def fail_query(*_args, **_kwargs):
         raise RuntimeError("turso unavailable")

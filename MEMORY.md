@@ -1357,3 +1357,110 @@
 - No Papu cycle ran; this audit made no Papu/Turso writes.
 - [SOLVED] Local A-HIT -> B lifecycle fix awaits PR.
 - [NOT SOLVED] Key rotation remains deferred by user.
+
+## 2026-12-22 20:00Z / 2026-12-23 01:00P Live Audit
+- Read-only snapshot captured at 20:09Z/01:09P via verified Turso route.
+- `backend=turso`, `direct=True`, host fingerprint matched.
+- `LOCK=True`; `qf_horizons.py` SHA prefix remains `8af39ec8`.
+- Rollover refers to 2026-12-22 20:00Z / 2026-12-23 01:00P.
+
+|H|id|window open UTC / PKT|lag m|status|active|dups|
+|---|---:|---|---:|---|---:|---:|
+|1h|484|Dec 22 20:00Z / Dec 23 01:00P|0.06|A TARGET HIT|1|0|
+|4h|483|Dec 22 20:00Z / Dec 23 01:00P|0.06|A ACTIVE|1|0|
+|1d|457|Dec 22 00:00Z / Dec 22 05:00P|0.05|A TARGET HIT|1|0|
+|1w|427|Dec 21 00:00Z / Dec 21 05:00P|0.05|A ACTIVE|1|0|
+|1M|104|Dec 01 00:00Z / Dec 01 05:00P|14002.88|A ACTIVE|1|0|
+
+- No new `CONTRACT VIOLATION` rows since Dec 22 20:00Z.
+- Regime cohorts use deduplicated non-SUPERSEDED scored rows.
+- DIR is direction-hit rate; gross is signed return in bps.
+- Maker/taker net subtract fixed 4/10 bps from mean gross bps.
+
+|H|cohort|group|n|DIR%|gross|maker4|taker10|
+|---|---|---|---:|---:|---:|---:|---:|
+|1h|pre|neutral|6|66.7|-40.0|-44.0|-50.0|
+|1h|pre|bullish+bearish|219|50.7|5.8|1.8|-4.2|
+|1h|Dec 19+|neutral|23|65.2|-26.0|-30.0|-36.0|
+|1h|Dec 19+|bullish+bearish|69|44.9|2.6|-1.4|-7.4|
+|4h|pre|neutral|2|100.0|48.3|44.3|38.3|
+|4h|pre|bullish+bearish|89|41.6|14.9|10.9|4.9|
+|4h|Dec 19+|neutral|8|75.0|-54.8|-58.8|-64.8|
+|4h|Dec 19+|bullish+bearish|15|40.0|8.4|4.4|-1.6|
+|1d|pre|neutral|0|NA|NA|NA|NA|
+|1d|pre|bullish+bearish|16|43.8|78.4|74.4|68.4|
+|1d|Dec 19+|neutral|1|100.0|-299.4|-303.4|-309.4|
+|1d|Dec 19+|bullish+bearish|2|50.0|-78.4|-82.4|-88.4|
+
+- Directional volatility gate: score below 0.10 is neutral; zero or
+  opposing Monte Carlo median also selects neutral (`qf_horizons.py:168`).
+- `_direction_from_drift` uses a 0.05 deadband (`qf_horizons.py:158`).
+- Neutral primary targets use projected close and side `NEUTRAL`
+  (`qf_horizons.py:214`); skip-neutral above is analysis only.
+- Dec 19+ 1d has only three valid outcomes; no trading conclusion.
+
+|H|cohort|volatility regime|n|DIR%|gross|maker4|taker10|
+|---|---|---|---:|---:|---:|---:|---:|
+|1h|pre|IV CRUSH / OVERPRICED|91|53.8|7.2|3.2|-2.8|
+|1h|pre|NORMAL|0|NA|NA|NA|NA|
+|1h|pre|VOL EXPANSION|134|49.3|2.8|-1.2|-7.2|
+|1h|Dec 19+|IV CRUSH / OVERPRICED|48|56.2|0.9|-3.1|-9.1|
+|1h|Dec 19+|NORMAL|5|20.0|4.6|0.6|-5.4|
+|1h|Dec 19+|VOL EXPANSION|39|46.2|-12.5|-16.5|-22.5|
+|4h|pre|IV CRUSH / OVERPRICED|26|46.2|-28.9|-32.9|-38.9|
+|4h|pre|NORMAL|0|NA|NA|NA|NA|
+|4h|pre|VOL EXPANSION|65|41.5|33.4|29.4|23.4|
+|4h|Dec 19+|IV CRUSH / OVERPRICED|14|50.0|19.3|15.3|9.3|
+|4h|Dec 19+|NORMAL|1|0.0|-26.2|-30.2|-36.2|
+|4h|Dec 19+|VOL EXPANSION|8|62.5|-69.5|-73.5|-79.5|
+|1d|pre|IV CRUSH / OVERPRICED|1|0.0|532.3|528.3|522.3|
+|1d|pre|NORMAL|0|NA|NA|NA|NA|
+|1d|pre|VOL EXPANSION|15|46.7|48.2|44.2|38.2|
+|1d|Dec 19+|IV CRUSH / OVERPRICED|1|100.0|135.9|131.9|125.9|
+|1d|Dec 19+|NORMAL|0|NA|NA|NA|NA|
+|1d|Dec 19+|VOL EXPANSION|2|50.0|-296.1|-300.1|-306.1|
+
+- Shared fixed factor math and base weights remain unchanged.
+- Price Structure is close-to-close trend-following, normalized over
+  5-20 bars (`qf_horizons.py:845-850`); not a sign inversion.
+- Funding is contrarian `-tanh(z/2)` (`qf_horizons.py:826`).
+- Value Area follows price relative to POC, not mean-reversion
+  (`qf_horizons.py:799-801`).
+- Liquidation Pressure is short-minus-long liquidation imbalance
+  (`qf_horizons.py:841`).
+- Base weights: Price Structure 2%, Funding 14%, Value Area 19%,
+  Liquidation Pressure 2%.
+- Attribution normalizes multiplier-adjusted weights; contribution is
+  score times normalized weight (`qf_horizons.py:862-871`).
+- Net score sums factor contributions, adds drift bias, then clips
+  (`qf_horizons.py:3238-3244`).
+
+|Factor|base|mean effective|nonfinite|inversions|
+|---|---:|---:|---:|---:|
+|Momentum|19.00%|19.56%|0|0|
+|Value Area|19.00%|19.84%|0|0|
+|Taker Delta|19.00%|18.27%|0|0|
+|Open Interest|14.00%|13.57%|0|0|
+|Funding|14.00%|13.26%|0|0|
+|IV Skew|9.00%|9.40%|0|0|
+|Dealer Gamma|2.00%|2.03%|0|0|
+|Liquidation Pressure|2.00%|2.08%|0|0|
+|Price Structure|2.00%|1.98%|0|0|
+
+- Integrity covers 450 scored rows per category across 1h/4h/1d.
+- Current 1h Dec 19+ Price Structure: 34.8% raw hit,
+  -14.2 signed gross bps; inversion diagnostic is 65.2%, +14.2 bps.
+- Current Funding signed gross bps were negative in all four
+  1h/4h pre/Dec 19+ buckets: -7.8, -0.6, -17.6, -3.0.
+- Liquidation Pressure was positive in all four buckets:
+  +2.5, +6.0, +16.3, +14.1 gross bps.
+- Earlier attribution snapshot recorded Price Structure hit rates
+  35.2%/22.7% and pre-Dec 19 IV Skew at 93.8%/96.7%.
+- Earlier 1h Dec 19+ chase sample: prior returns aligned 100%;
+  actual direction hit was 27.3% on 11 high-conviction rows.
+- Interpretation remains a sample/regime diagnostic, not causal proof.
+- Earlier workflow check retained: `papu_cloud.yml` had
+  `gh_unavailable=true`.
+- [SOLVED] Local lifecycle fix remains `e9bb71f`, pending PR/deploy.
+- [NOT SOLVED] Directional edge and deployment remain open.
+- [NOT SOLVED] Key rotation remains deferred; no credential printed.

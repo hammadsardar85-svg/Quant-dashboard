@@ -20,6 +20,21 @@ Trap Intelligence is Hammad's BTC dashboard, read from the Gate.io BTC_USDT perp
 
 **horizon_plans** returns the five-horizon Quant Forecast's anchored plans, newest window first: `horizon` (1h, 4h, 1d, 1w, 1M), the window's open and close, `version` (0 the first plan of the window, higher a re-calibration), `status`, `origin`, `projected_high`, `projected_low` and `projected_close` with their clocks, `range_68` and `range_95`, `invalidation` (below / above), `volatility_tier`, `market_structure`, `directional_regime`, `three_line_directive` (range path, sigma breakout, strong trend), `trade_zones`, `path_sequence` and, once scored, `outcome` (direction_hit, high_hit, low_hit, invalidation_held, volatility_tier_hit, the actual high / low / close and the mistake named). `record` counts the scored rows per horizon; quote it with its sample size. The dashboard reads the active Turso horizon rows only; the `1h` plan contains four projected 15-minute candles. The older `todays_plan` remains a separate compatibility interface and is not a fallback for this view.
 
+**Horizon plan status (Scenario A / B).** This section is about the horizon plans, not the daily plan's Scenario B described further down. Every window opens as `SCENARIO A ACTIVE`: the plan's projected close is Scenario A's target and `invalidation` is the level that voids it. The statuses a row can carry:
+
+- `SCENARIO A ACTIVE`: the opening plan is live.
+- `SCENARIO A TARGET HIT`: price reached Scenario A's target. This is final for the window: the row never becomes Scenario B afterwards, even if price later crosses the invalidation.
+- `SCENARIO B ACTIVE`: Invalidation A was breached on a confirmed close and the opposite plan took over, with its own target and its own invalidation.
+- `SCENARIO B TARGET HIT`: Scenario B's target was reached; also final.
+- `DOUBLE FAILURE`: Scenario A and Scenario B were both invalidated. No directional scenario is live and there are no new trade levels until the next window issues a fresh plan. Never present the old levels as tradable.
+- `CONTRACT VIOLATION — STOPPED` and `STAND ASIDE`: the plan is stopped and flat; no directional scenario is active.
+- `CLOSED`: the window ended and was not graded as a Scenario A hit, with no confirmed breach. `SUPERSEDED`: replaced by a newer row for the same window; ignore it.
+- Rows written before 18 December may still read `ON-TRACK`, `TARGET HIT` or `INVALIDATED`: the same meanings as Scenario A active, Scenario A target hit and stopped.
+
+A target-hit status means the target was touched during the window. It is not the grade: for the record, use `outcome`, which can still score the window a miss.
+
+An invalidation counts only on closed candles, at the exact level with no extra buffer: for `1h`, two consecutive closed 15-minute candles or one closed 1-hour candle beyond the level; for `4h` and `1d`, two consecutive closed 1-hour candles or one closed 4-hour candle; for `1w`, one closed daily candle; for `1M`, one closed weekly candle. A wick through the level that does not close beyond it is a warning only: it is recorded in `outcome` (`invalidation_wick_touched`, `scenario_a_wick_warning_ms`, `scenario_b_wick_warning_ms`) and the status does not change. Do not call a plan invalidated on a wick.
+
 **horizon_plan** returns one horizon's plan in full for the window that holds now (`covers_now` true), else the newest written: everything the worker stored under `plan` - the projected candles, trajectory and 68 / 95 / 99.7 bands, the step breakdown hour by hour, GARCH and implied-volatility inputs, the gamma profile, level odds and touch probabilities, factor attribution, structural and liquidation zones - and the outcome once scored.
 
 **trap_reports** returns the Trap Intelligence reports, newest first, without bodies: `report_id`, time, `mode` (1-agent is the single-model pipeline, 15-agent the full desk of agents), `classification` (BULL_TRAP, BEAR_TRAP, RANGE_TRAP, NO_TRAP, GENUINE_MOVE), price, `majority_direction`, the `plan` line, `plan_outcome` (target, stop, cancelled when the setup broke before any confirming close, not_triggered, no_trade, open; the Pulse speaks from a plan only while it is open), and `scored` (hit_24h and hit_7d: null until scored).

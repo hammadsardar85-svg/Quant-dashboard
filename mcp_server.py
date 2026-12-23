@@ -262,10 +262,14 @@ def build(store: Store) -> MCPServer:
 
     @mcp.tool()
     def horizon_plans(horizon: str | None = None, limit: int = 20, compact: bool = True) -> dict:
-        """The 4-horizon Quant Forecast's anchored plans (4h, 1d, 1w, 1M), newest window first, in brief: window,
-        status (ON-TRACK, TARGET HIT, INVALIDATED, CLOSED), origin, projected high / low / close with their clocks, 68% and
-        95% ranges, invalidation, volatility tier, market structure, the three-line directive, the trade zones,
-        and the outcome once scored; `record` counts hits per horizon. `horizon` filters; `limit` up to 200.
+        """The 5-horizon Quant Forecast's anchored plans (1h, 4h, 1d, 1w, 1M), newest window first, in brief: window,
+        status (SCENARIO A ACTIVE, SCENARIO A TARGET HIT, SCENARIO B ACTIVE, SCENARIO B TARGET HIT, DOUBLE FAILURE,
+        CONTRACT VIOLATION — STOPPED, CLOSED, SUPERSEDED), origin, projected high / low / close with their clocks,
+        68% and 95% ranges, invalidation, volatility tier, market structure, the three-line directive, the trade
+        zones, and the outcome once scored; `record` counts hits per horizon. `horizon` filters; `limit` up to 200.
+        Scenario A gives way to B only on a confirmed candle close beyond Invalidation A (a wick is a warning);
+        a Scenario A target hit is final; DOUBLE FAILURE means no live levels until the next window.
+        A target-hit status means the target was touched; for the record use `outcome`, which can still be a miss.
         Compact mode omits verbose candle, step, and sweep lists; pass `compact=false` for full plans."""
         result = _cached_read(store, mcp_tools.horizon_plans, horizon, limit, compact=False)
         if not result["plans"]:
@@ -276,7 +280,7 @@ def build(store: Store) -> MCPServer:
     def horizon_plan(horizon: str = "4h") -> dict:
         """One horizon's plan in full for the window that holds now (else the newest written): the whole stored
         payload - projected candles, trajectory and bands, GARCH and IV inputs, gamma, level odds, factor
-        attribution, step breakdown - with its outcome once scored. `horizon`: 4h, 1d, 1w or 1M."""
+        attribution, step breakdown - with its outcome once scored. `horizon`: 1h, 4h, 1d, 1w or 1M."""
         result = _cached_read(store, mcp_tools.horizon_plan, horizon)
         if not result.get("available") and horizon in mcp_tools.HORIZONS:
             return _no_stored_row()

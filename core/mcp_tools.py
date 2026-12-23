@@ -493,7 +493,12 @@ def horizon_plans(store, horizon: str | None = None, limit: int = 20, now_ms: in
     return _clean({"as_of_utc": _iso(now), "horizons": list(HORIZONS),
                    "plans": [_horizon_row(r, brief=compact) for r in rows],
                    "record": record, "how_to_read": "one row per anchored window and version (a re-forecast is a higher version); "
-                   "the record counts rows scored after their window closed, so quote it with its sample size"})
+                   "the record counts rows scored after their window closed, so quote it with its sample size. "
+                   "Status: Scenario A is the plan at the open; Scenario B replaces it only after a confirmed candle "
+                   "close beyond Invalidation A (a wick through the level is a warning, not a breach); SCENARIO A "
+                   "TARGET HIT is final and never becomes Scenario B, and it means the target was touched: the "
+                   "outcome can still grade the window a miss; DOUBLE FAILURE means both scenarios are invalidated "
+                   "and there are no live levels until the next window"})
 
 
 def horizon_plan(store, horizon: str = "4h", now_ms: int | None = None) -> dict:

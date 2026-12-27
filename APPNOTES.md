@@ -307,3 +307,38 @@ Table fields: ALL n/win%/mean bps/PF; HIGH n/DIR%/win%/mean/PF.
 - [SOLVED] Local lifecycle fix is `e9bb71f`; PR/deploy remain pending.
 - [NOT SOLVED] Directional edge remains open; key rotation is deferred.
 - Prior `papu_cloud.yml` check: `gh_unavailable=true`.
+
+## Papu Notes (2026-12-22 21:20Z / 2026-12-23 02:20P)
+- Dedicated notes file created: PAPU_NOTES.md (separate from QF).
+- Last Papu commit: 4dab4099 (2026-12-15); 22/22 tests pass.
+- Stale gaps: misses Dec 18-22 QF updates, reads PAPU_TURSO_*
+  or TURSO_* (not QF_TURSO_*), and falls back to local SQLite.
+- Cloud workflow papu_cloud.yml run status is unverified.
+- Quant Forecast math/framework kept locked and undisturbed.
+
+## 2026-12-22 23:13Z / 2026-12-23 04:13P QF Bounce Audit
+- Read-only live audit completed; no QF code, math, or lock changes.
+- Forecast results and full factor attribution are in [QF_ACCURACY_AUDIT.md](./QF_ACCURACY_AUDIT.md).
+- QF handover and readiness are in [MEMORY.md](./MEMORY.md).
+- Papu remains separate in [PAPU_NOTES.md](./PAPU_NOTES.md) and [PAPU_MEMORY.md](./PAPU_MEMORY.md).
+- `LOCK=True`; `qf_horizons.py` SHA-256 prefix `8af39ec8`.
+
+## 2026-12-22 23:26Z / 2026-12-23 04:26P QF Closeout
+- File ownership is set: forensic detail in QF audit, handover in MEMORY, operations here, Papu context in its separate files.
+- Live `1h`/`4h` QF direction trading is PAUSED; UI/DB chasing is paused.
+- Tomorrow's three-item read-only-first queue is in [QF_ACCURACY_AUDIT.md](./QF_ACCURACY_AUDIT.md).
+- Tomorrow's start checkpoint and rollover follow-up are in [MEMORY.md](./MEMORY.md).
+- QF code, math, and lock remain unchanged: `LOCK=True`, SHA prefix `8af39ec8`.
+
+## 2026-12-27 17:21Z / 22:21P Dec 23-27 Review & Next Step
+- Live Turso (ro/direct), LOCK=T, QFH=8af39ec8, BTC=$49,916.
+- Dec23-27: 1h 114/114, 4h 29/29, 1d 5/5; 0 miss/dup/viol.
+- 1h skip maker4=-2.9 (hold); 4h n=37/40 (ex-483 +8.9 bps).
+- Shadow vr>=1.10 over-widens calm rows; math stays locked.
+- Next: run 1 low-credit Copilot pass (RO id=535/shock replay
+  + display-only R95 BREAK->HTF MAGNET in app.py, skip 1M 104).
+- Details in QF_ACCURACY_AUDIT.md / MEMORY.md. Papu parked.
+- 17:30Z/22:30P update: Copilot verified qfh:766='*',
+  drift_bias=0/145, 4h id=535 calm-start (vr=0.525), and
+  shipped display-only R95 BREAK->HTF MAGNET in app.py
+  (:22/:1682/:1749, smoke PASS, QFH=8af39ec8 untouched).

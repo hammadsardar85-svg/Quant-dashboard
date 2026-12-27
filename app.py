@@ -19,6 +19,85 @@ import streamlit.components.v1 as components
 from streamlit.errors import StreamlitSecretNotFoundError
 
 
+def _qf_r95_break_magnet(sim, bundle, spot):
+    if str((sim or {}).get("plan_status") or "").strip().upper() != "SCENARIO A TARGET HIT":
+        return None
+
+    def price(value):
+        if isinstance(value, dict):
+            value = value.get("price")
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if number > 0 and number == number and abs(number) != float("inf") else None
+
+    current = price(spot)
+    bands = (sim or {}).get("range_95")
+    if (current is None or not isinstance(bands, (list, tuple)) or len(bands) < 2):
+        return None
+    low, high = price(bands[0]), price(bands[1])
+    if low is None or high is None or low >= high:
+        return None
+    if current > high:
+        direction, projected_key, range_index, suffix = "above", "projected_high", 1, "H"
+    elif current < low:
+        direction, projected_key, range_index, suffix = "below", "projected_low", 0, "L"
+    else:
+        return None
+
+    horizons = ("1h", "4h", "1d", "1w")
+    try:
+        first_parent = horizons.index(str((sim or {}).get("horizon"))) + 1
+    except ValueError:
+        return {"label": "R95 BREAK · NO HTF MAGNET", "price": None, "source": None}
+
+    for horizon in horizons[first_parent:]:
+        parent = (bundle or {}).get(horizon)
+        if not isinstance(parent, dict):
+            continue
+        if str(parent.get("status") or "").strip().upper() in (
+                "SUPERSEDED", "DOUBLE FAILURE", "CONTRACT VIOLATION — STOPPED",
+                "STAND ASIDE"):
+            continue
+        opened, created = price(parent.get("window_open_ms")), price(parent.get("created_ms"))
+        if opened is None or created is None or not 0 <= (created - opened) / 60_000 <= 60:
+            continue
+        payload_version, row_version = parent.get("version"), parent.get("_qf_row_version")
+        try:
+            contract_v1 = int(parent.get("ab_contract_version") or 0) >= 1
+            versions_conflict = (
+                payload_version is not None and row_version is not None
+                and int(payload_version) != int(row_version))
+            if contract_v1 and (
+                    payload_version is None or row_version is None or versions_conflict):
+                continue
+            if versions_conflict:
+                continue
+        except (TypeError, ValueError):
+            continue
+
+        projected = price(parent.get(projected_key))
+        if projected is not None and (
+                projected > current if direction == "above" else projected < current):
+            return {
+                "label": "R95 BREAK · HTF MAGNET",
+                "price": projected,
+                "source": f"{horizon} proj {suffix}",
+            }
+        range68 = parent.get("range_68")
+        if isinstance(range68, (list, tuple)) and len(range68) >= 2:
+            magnet = price(range68[range_index])
+            if magnet is not None and (
+                    magnet > current if direction == "above" else magnet < current):
+                return {
+                    "label": "R95 BREAK · HTF MAGNET",
+                    "price": magnet,
+                    "source": f"{horizon} r68 {suffix}",
+                }
+    return {"label": "R95 BREAK · NO HTF MAGNET", "price": None, "source": None}
+
+
 def _drop_stale_modules() -> None:
     """Streamlit Cloud re-runs a freshly pulled app.py inside the process that loaded the previous revision,
     so `core.*` and `ui.*` stay in memory at their old versions. A name added in the new revision then fails
@@ -1603,6 +1682,7 @@ if screen == "qf":
             "window_open_ms": int(_existing_row.get("window_open_ms") or 0),
             "window_close_ms": int(_existing_row.get("window_close_ms") or 0),
             "created_ms": _existing_row.get("created_ms"),
+            "_qf_row_version": int(_existing_row.get("version") or 0),
             "plan_status": _existing_row.get("status") or "SCENARIO A ACTIVE",
             "outcome": _existing_row.get("outcome"),
         })
@@ -1669,6 +1749,24 @@ if screen == "qf":
                   or _qf_status == "STAND ASIDE"):
                 st.error("The locked plan is stopped and flat; no directional scenario is active.")
 
+            _r95_break = _qf_r95_break_magnet(
+                _qf_sim, _qf_bundle,
+                m.spot.last if m.spot.available else None)
+            if _r95_break is not None:
+                _qf_sim["plan_status"] = _r95_break["label"]
+                _qf_active_view = dict(_qf_sim.get("active_scenario_view") or {})
+                _qf_active_view["target"] = (
+                    {"price": _r95_break["price"], "time_pkt": _r95_break["source"]}
+                    if _r95_break["price"] is not None else {})
+                _qf_sim["active_scenario_view"] = _qf_active_view
+                _qf_decision_card = dict(_qf_sim.get("decision_card") or {})
+                _qf_decision_card.update({
+                    "active_scenario": _r95_break["label"],
+                    "target_price": _r95_break["price"],
+                    "target_time_ms": None,
+                    "target_time_pkt": _r95_break["source"] or "—",
+                })
+                _qf_sim["decision_card"] = _qf_decision_card
             panels.render(panels.qf_horizon_decision_html(_qf_sim, now_ms=now_ms))
             _qf_frame_tf = {
                 "1h": "15m", "4h": "1h", "1d": "4h", "1w": "1d", "1M": "1w",

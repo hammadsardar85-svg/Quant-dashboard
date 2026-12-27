@@ -437,7 +437,7 @@
 ### 3. Environment & Lock State
 - Repo: 0ea6d16; backend: live Turso (Store(direct=True), ~/.qf_env).
 - Lock: d00f0188c1c2011a45eb158051767cf7dc7a192cc7859be7aa97e340b1b80020
-- Env keys (names only): DISCORD, GEMINI, TURSO, PAPU_* (no GCP/VM).
+- Env-key families noted at that time: DISCORD, GEMINI, TURSO (no GCP/VM).
 - VM check: gcloud not installed; /opt/quant missing; no systemd.
 
 ### 4. Milestones Completed
@@ -488,10 +488,10 @@
 - Lock SHA (from prior MEMORY.md; confirm via /tmp/qf_stat.py):
   d00f0188c1c2011a45eb158051767cf7dc7a192cc7859be7aa97e340b1b80020
 - Env keys present (names only): DISCORD_WEBHOOK_URL, GEMINI_API_KEY,
-  TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, PAPU_* (no GCP/VM keys).
+  TURSO_DATABASE_URL, TURSO_AUTH_TOKEN (no GCP/VM keys).
 - VM reality: deploy/*.service authored by Ezzam Khan (Oct-Nov 2026)
   from qaiserquant upstream. Codespace lacks gcloud, /opt/quant, gh.
-- Workflows: tests.yml, papu_cloud.yml (Papu only), auto-sync-main.yml.
+- Workflows: tests.yml, auto-sync-main.yml.
 
 ### 4. What We Tried, What Failed, Stopgap & Redo Plan
 - Worked:
@@ -571,8 +571,6 @@
 - Report b68c/b68o/b95c/b95o from payload range_68/range_95.
 - Report invalidation wick rate and write lag.
 - Report hit rates for all 9 factor categories.
-- Influencer 1w volatility: Mon Mod / Tue High.
-- Influencer 1w volatility: Wed Ext / Thu High / Fri Mod.
 - Retired quantf-maddyk rating: 6.5/10, unverified live.
 
 ### 3. Verified Environment, DB Identity & Lock State
@@ -1199,8 +1197,8 @@
   `LOCK=True`, and `QFH=8af39ec8`.
 - Generated [APP_AUDIT.md](./APP_AUDIT.md) for app, route,
   display, token, worker-clock, and lifecycle issues.
-- Generated [QF_ACCURACY_AUDIT.md](./QF_ACCURACY_AUDIT.md)
-  with separate fixed-math cohorts for all five horizons.
+- Generated the read-only QF accuracy book with separate fixed-math
+  cohorts for all five horizons.
 - Read-only generator:
   [run_qf_audit_books.py](./scripts/run_qf_audit_books.py).
 | Horizon | Dec 18 origin in r68 | Dec 19 origin in r68 |
@@ -1253,7 +1251,7 @@
 - A-HIT terminal, wick-only, and close-confirmed double-failure
   coverage passed with the full 231-test focused suite.
 - Generated [APP_AUDIT.md](./APP_AUDIT.md) and
-  [QF_ACCURACY_AUDIT.md](./QF_ACCURACY_AUDIT.md) using
+- Generated [APP_AUDIT.md](./APP_AUDIT.md) and the QF accuracy book using
   [run_qf_audit_books.py](./scripts/run_qf_audit_books.py).
 - Live price/timeline rows below use the report's 19:25Z snapshot.
   Active count is 1 and duplicate count is 0 for each horizon.
@@ -1350,11 +1348,6 @@
 |1d|Dec 19+|3/33.3/-162.1/.206|0/NA/NA/NA/NA|
 
 - Dec 19+ does not pass tradable net edge on any measured horizon.
-- Papu audit: [PAPU_AUDIT.md](./PAPU_AUDIT.md); 22 tests passed.
-- Last papu/ commit is 4dab409, dated 2026-12-15.
-- Top risks: stale source, local SQLite fallback, two-hour schedule,
-  and a hard gate on all five active QF windows.
-- No Papu cycle ran; this audit made no Papu/Turso writes.
 - [SOLVED] Local A-HIT -> B lifecycle fix awaits PR.
 - [NOT SOLVED] Key rotation remains deferred by user.
 
@@ -1459,8 +1452,260 @@
 - Earlier 1h Dec 19+ chase sample: prior returns aligned 100%;
   actual direction hit was 27.3% on 11 high-conviction rows.
 - Interpretation remains a sample/regime diagnostic, not causal proof.
-- Earlier workflow check retained: `papu_cloud.yml` had
-  `gh_unavailable=true`.
 - [SOLVED] Local lifecycle fix remains `e9bb71f`, pending PR/deploy.
 - [NOT SOLVED] Directional edge and deployment remain open.
 - [NOT SOLVED] Key rotation remains deferred; no credential printed.
+
+## 2026-12-22 21:20Z / 2026-12-23 02:20P QF Pump Audit Log
+### 1. Mission & Fixed-Math Contract
+- Keep QF (1h/4h/1d/1w/1M) math and framework LOCKED.
+- Only fix proven gaps in math/inputs after log review.
+### 2. Target Benchmarks vs Live Status
+- Dec 19+ bands held well overall (1h b68c=73.6/b95c=91.2,
+  4h b68c=77.3/b95c=95.5) before tonight's +4.30% 4h jump.
+- Tonight exposed a large-move miss: 4h/1d targets ~10x small.
+### 3. Verified Environment & Lock State
+- origin/main: ec76f76 (includes e9bb71f); upstream PR pending.
+- Live Turso quant-ezzyeak (direct=True); LOCK=True; QFH=8af39ec8.
+### 4. Completed / Logged Now
+- Logged 21:09Z/02:09P pump audit (zero math or code edits).
+### 5. Live 21:09Z / 02:09P Snapshot (BTC=$47,288.20)
+- 1h id=485: bullish A HIT $47,180; r68 $47,543; r95 $47,947.
+- 4h id=483: bullish A HIT $45,608; r95 $46,819 (BROKE +$469).
+- 1d id=457: bullish A HIT $45,255; r68 $46,985; r95 $48,602.
+- 1w id=427: bullish A HIT $47,135; r68 $51,956; r95 $56,889.
+- 1M id=104: legacy Dec 10 v1; r68 $29,598-$49,436.
+- Zero new CONTRACT VIOLATION or DOUBLE FAILURE since 20:00Z.
+- All 9 factor categories finite (CATS_BAD=[] on 5 horizons).
+### 6. Open Items & Readiness Verdict
+- Display/DB: LIVE. Automated: READY (1h 03:00P; 4h/1d 05:00P).
+- Benchmark-ready: HOLD math changes until /tmp/qf_pump_audit.py
+  checks stored sigma, velocity_expansion_factor, and r95 breaks.
+- Pending: merge upstream PR, review plain-English line-1 text.
+
+## 2026-12-22 21:37Z / 2026-12-23 02:37P Pump Gap Audit
+### 1. Mission & Fixed-Math Contract
+- Keep QF (1h/4h/1d/1w/1M) locked; only fix proven gaps.
+### 2. Target Benchmarks vs Live Results
+- 1h id=484 out_H=$47,088.20 broke r95 ($46,064.16) by +$1,024.
+- 4h id=483 missed +4.30% squeeze (A=$45,608, r95=$46,819).
+- 1d id=457 broke r68 ($46,985), inside r95 ($48,602).
+- 1w id=427 proj H=$50,497 covered the move cleanly.
+### 3. Verified Environment & Lock State
+- origin/main: ec76f76; local QF note updates were pending review.
+- Live Turso quant-ezzyeak (direct=True); LOCK=True; QFH=8af39ec8.
+### 4. Completed (Read-Only, Zero Code Edits)
+- Ran /tmp/qf_pump_audit.py on 1h 484/485, 4h 483, 1d 457, 1w 427.
+- Confirmed exact fa_net: 0.307, 0.420, 0.291, 0.193, 0.125.
+- Confirmed calibration_drift_bias=0.0 across all 5 horizons.
+### 5. Key Snapshot Findings (21:09Z / 02:09P)
+- velocity_expansion_factor=1.0 on ALL 5 rows, including
+  1h id=485 during VOL EXPANSION (iv_rv_spread=-0.3388).
+- 1h id=484 & 4h id=483 shared iv_ann=52.62%, iv_rv=+0.0403.
+- 1h id=485 saw iv_ann jump to 64.81%, iv_rv=-0.3388.
+- Script bug noted: R95_BREAK printed n=0 (used actual_close).
+### 6. Open Items & Readiness Verdict
+- Display/DB: LIVE. Automated: READY (1h 03:00P; 4h/1d 05:00P).
+- Math review: run /tmp/qf_gap_check.py (real r95 breaks and
+  velocity_expansion_factor code/history check) before any fix.
+- Pending: upstream PR merge (ec76f76); plain line-1 review.
+
+## 2026-12-22 22:48Z / 2026-12-23 03:48P Full Bounce Handover
+
+### 1. Mission & Fixed-Math Contract
+- Quant Forecast covers `1h`, `4h`, `1d`, `1w`, and `1M` with one locked
+  math path and nine shared factor categories.
+- Audit only. No math, weights, formulas, calibration, or locked code changed.
+
+### 2. Target Benchmarks vs Live Actuals
+- Live BTCUSDT peak since 20:00Z: `$49,580.00` (Binance Futures API);
+  captured at 23:13Z / 04:13P, current `$48,408.10`.
+- Main misses: pre-peak `1h id=486`, `4h id=483`, and `1d id=457` exceeded
+  projected highs and r95 ceilings. `1w id=427` projected H=`$50,497.19`
+  covered the peak. Legacy `1M id=104` r68 ceiling `$49,436.36` was exceeded
+  by `$143.64`; its r95 ceiling held.
+- Historical Dec19+ DIR / neutral RANGE: 1h `47.2% / 65.2%` (n=72/23),
+  4h `40.0% / 75.0%` (n=15/8), 1d `50.0% / 100%` (n=2/1), 1w no scored
+  sample, 1M no scored sample. 1d/1w/1M evidence is small or absent.
+- Full historical gross, fee-adjusted bps, bands, and category results are in
+
+### 3. Verified Environment & Lock State
+- Live Turso route verified `backend=turso`, `direct=True`,
+  `host_sha10=014ef014fc`; all reads used `readonly=True, direct=True`.
+- `verify_framework_lock()['locked']=True`; `core/qf_horizons.py`
+  SHA-256 prefix `8af39ec8`.
+- Binance Futures API returned HTTP 200 for 1h/15m candles and ticker.
+
+### 4. Completed Milestones
+- One complete read-only extraction covered five horizons, all nine factors,
+  recent rows, historical cohorts, and peak-relative overshoots.
+- Corrected close extraction used `ab._close_price(outcome)`.
+- No worker run, Turso write, code edit, recalibration, commit, or push.
+- All active horizon counts were one with zero duplicates; no new contract
+  violation or double failure since 20:00Z.
+
+### 5. Latest Audit Snapshot: All Horizons & Categories
+
+|H|pre-Dec19 n / DIR / gross bps|Dec19+ n / DIR / gross bps|neutral RANGE pre / post|c68 / c95 post|wick68 / wick95 post|
+|---|---|---|---|---|---|
+|1h|225 / 50.7% / +5.75|95 / 47.2% / +12.41|66.7% / 65.2%|71.6% / 89.5%|42.1% / 86.3%|
+|4h|91 / 41.6% / -5.63|23 / 40.0% / +8.41|100% / 75.0%|78.3% / 95.7%|43.5% / 91.3%|
+|1d|16 / 43.8% / +75.10|3 / 50.0% / -78.39|NA / 100%|66.7% / 100%|33.3% / 100%|
+|1w|2 / 100% / +163.52|0 / NA|NA / NA|NA|NA|
+|1M|0 / NA|0 / NA|NA / NA|NA|NA|
+
+- 1h category readout (pre / Dec19+): achieved Momentum, IV Skew, Dealer
+  Gamma, Liquidation Pressure / Momentum, Taker Delta; lost Funding, Price
+  Structure / Open Interest, Funding, IV Skew, Price Structure; all other
+  categories are mixed by hit-rate vs signed gross.
+- 4h: achieved Momentum, Value Area, Dealer Gamma, Liquidation Pressure,
+  Price Structure / Taker Delta; lost Taker Delta, Funding / Momentum, Open
+  Interest, Funding, IV Skew, Dealer Gamma, Price Structure; remaining
+  categories are mixed.
+- 1d: achieved Taker Delta, IV Skew, Price Structure / none established;
+  lost Funding / only Momentum lost post-Dec19, remaining categories mixed
+  at n=2. 1w: achieved Value Area, Taker Delta, IV Skew; lost Open Interest,
+  Funding, Dealer Gamma; remaining mixed at n=2. 1M: no graded category
+  outcome; live `id=104` scores are recorded in the audit.
+- Band-flag audit: pre-Dec19 outcomes contain no stored b68/b95 close flags;
+  Dec19+ eligible rows contain both flags. Payload-recomputed band membership
+  matched all present flags (zero mismatches); this is distinct from `b68o_half`.
+- Exact 1h miss: `id=486` A target `$48,144.29` hit at 22:03Z; peak `$49,580`
+  printed at 22:15Z. Its H=`$48,469.50`, r68 ceiling `$48,475.87`, and r95
+  ceiling `$48,845.26` were exceeded by `$1,110.50`, `$1,104.13`, and
+  `$734.74` respectively. 4h r95 break=`$2,761.08`; 1d r95 break=`$978.01`.
+- Velocity evidence: 1h `id=486` ratio `6.6021`, align `-0.1983`, sigma
+  log-ratio `+0.1509`, signal `0`, expansion `1.0`, parent context `{}`.
+  Helper gates expansion with `max(0, align_score)`; negative alignment, not
+  low velocity or delayed input, zeroed the signal. Drift remains
+  `net_score * 1.0 * 1.0 * 0.45 * sigmas`; id=486 net score was `0.358`.
+### 6. Anomalies, Operations Health, Tomorrow's Priority & Readiness
+- Stale legacy row: `1M id=104 v1`, create lag `14,002.88m`; one active row,
+  not a new duplicate. No other active window was missing or stale.
+- **MAIN MISS: Unforecasted bounce to `$49,xxx` — inspect exact velocity/sigma/drift/post-hit-target gaps with locked math held until human approval.**
+- Requested-reference next run: `1h` 23:00Z / 04:00P; `4h` and `1d`
+  00:00Z / 05:00P. Extraction completed after the 1h rollover; at capture,
+  `1h id=487` was active and next `1h`, `4h`, `1d` boundaries are 00:00Z /
+  05:00P.
+- Readiness: Display/DB LIVE; Hands-off automated. Benchmark-ready: **NO**;
+  hold live math until reviewed tomorrow.
+### Tomorrow Start Checkpoint (23:26Z / 04:26P)
+- Binance Futures spot at closeout check: `$48,181.70`; session peak remains
+  `$49,580.00` at 22:15Z / 03:15P.
+- Decision: **Stop live-trading 1h/4h QF direction; pause UI/DB chasing.**
+  Tomorrow focus strictly on the three-item read-only-first queue in
+  [QF_ACCURACY_AUDIT.md](./QF_ACCURACY_AUDIT.md), especially
+  `qf_horizons.py:757` where `max(0, align_score)` muted velocity expansion.
+- Keep `LOCK=True`, QFH `8af39ec8`, and `1M id=104` flagged legacy.
+- Grade the final 4h id=483 and 1d id=457 closes after the 00:00Z / 05:00P
+  rollover.
+- Papu is separate: see [PAPU_NOTES.md](./PAPU_NOTES.md) and [PAPU_MEMORY.md](./PAPU_MEMORY.md).
+
+### 2026-12-27 17:12Z / 22:12P — Dec 23-27 Queue Review (RO)
+- Route/lock: live Turso (direct=T, ro=T), LOCK=T, QFH=8af39ec8.
+- Live BTCUSDT: $49,916.10 (Binance Futures HTTP 200).
+- Settled Dec 22-23: 4h 483, 1d 457, 1h 484-486 all DIR=T, A=T.
+  4h 483 high +5.90% > r95 (+572.8 bps); 1d 457 r95 close IN.
+- Ops Dec 23-27: 1h 114/114, 4h 29/29, 1d 5/5; 0 miss/dup/viol.
+  Max lag: 1.04m/0.20m/0.06m. >1% r95 brk: 4h id=535 (+1.37%).
+- Band flags: 145/145 log b68/b95_close_hit; cal_state absent.
+- 1h Dec23-27: c68=79.6% c95=97.3%; skip maker4=-2.9 (PF4=0.85).
+- 4h Dec23-27: c68=78.6% c95=96.4%; skip maker4=+12.1 (n=21).
+  Dec19-27 4h skip n=37 (ex-483 gross=+12.9, maker4=+8.9 bps).
+- 4h Funding/IV/Gamma flipped positive; Price Struct bled all 3.
+- Shadow vr>=1.10 expands 34-42% (over-widens calm); hold lock.
+- 1M id=104 A_tgt=$49,436 conflicts w/ proj C=$38,969 (legacy).
+- Next: 1) approve display-only R95 BREAK->HTF MAGNET (app.py);
+  2) offline candle replay w/ shock-only vr gate + inspect 4h 535;
+  3) commit 5 MD files & PR; keep 1h live paused; 4h n=37->40.
+
+## 2026-12-27 17:21Z / 22:21P — QF Handover Snapshot (RO)
+### 1. Mission & Fixed-Math Contract
+- Anchored QF (1h/4h/1d/1w/1M), A->B contract, 9 factors.
+- Zero auto-recalibration; math locked until proof + approval.
+### 2. Target Accuracy Benchmarks vs Current
+- Bands Dec23-27: 1h 79.6%/97.3%, 4h 78.6%/96.4% (MET/WIDE).
+- 1d Dec23-27: 75.0%/100% (n=4, small sample).
+- Edge goal (skip-neutral >fees, n>=40): 1h NO; 4h n=37/40.
+- Write lag ceiling met: max 1.04m / 0.20m / 0.06m.
+### 3. Verified Environment & Lock State
+- HEAD=ec76f76; dirty: 5 MD files only (no code edits).
+- Live Turso (ro=T, direct=T), LOCK=T, QFH=8af39ec8.
+- BTCUSDT=$49,916.10 (Binance Futures HTTP 200 at 17:12Z).
+- Outcome flags: b68/b95_close_hit=145/145; cal_state=0/145.
+- Auto-correction: NONE run (drift_bias=0 on Dec22; recheck
+  Dec23-27 drift_bias + qfh:752-763 raw repr next pass).
+### 4. Completed Milestones
+- Graded Dec22-23 pump: 1h 484-486, 4h 483, 1d 457 DIR/A=T.
+- Replayed 601 rows: 0 baseline EF mismatches vs stored.
+- Verified Dec19-27 factors; 4h rotated, Price Struct bled.
+- Intentionally left unchanged: all math, weights, UI, lock.
+### 5. Latest Audit Snapshot (Live Turso, 17:12Z)
+- 1h Dec23-27 (n=113): w95in=90.3%, wid=2.33%, skip n=84:
+  gross=+1.1, maker4=-2.9, taker10=-8.9, PF4=0.85; neut=93.1%.
+- 4h Dec23-27 (n=28): w95in=92.9%, wid=5.13%, skip n=21:
+  gross=+16.1, maker4=+12.1, taker10=+6.1, PF4=1.36; neut=71%.
+- 4h Dec19-27 skip n=37: +24.0 maker4 (ex-483: +8.9 maker4).
+- 1d Dec19-27 skip n=7: +108.7 maker4 (n small). 1w: 0 scored.
+- 1M id=104 (legacy): A=$49,436 vs projC=$38,969 (exp Jan 1).
+- Active: 1h 635 (A-HIT), 4h 633, 1d 612, 1w 427 (A-HIT).
+### 6. Anomalies, Health, Next Actions & Verdict
+- Dec23-27 ops: 0 miss/dup/viol/dbl-fail; CATS_BAD=none.
+- >1% r95 brk: 1h none, 1d none, 4h id=535 (+1.37%).
+- Blocker: payloads lack unrounded net_score/sigmas (0/601).
+- Next: 1) Copilot pass (id=535 + shock vr>=2/2.5 + drift_bias
+  + app.py R95 BREAK->HTF MAGNET skip 1M 104); 2) commit 5 MD
+  & PR; 3) track 4h to n=40 & optional cal_state/net_score log.
+- Verdict: DB/Display=LIVE | Auto=READY (1h 23:00P, 4h 01:00P,
+  1d/1w 05:00P) | Tradable=NO 1h, WATCH 4h (n=37/40), HOLD math.
+
+## 2026-12-27 17:21Z / 22:21P — QF Handover Snapshot (RO)
+### 1. Mission & Fixed-Math Contract
+- Anchored QF (1h/4h/1d/1w/1M), A->B contract, 9 factors.
+- Zero auto-recalibration; math locked until proof + approval.
+### 2. Target Accuracy Benchmarks vs Current
+- Bands Dec23-27: 1h 79.6%/97.3%, 4h 78.6%/96.4% (MET/WIDE).
+- 1d Dec23-27: 75.0%/100% (n=4, small sample).
+- Edge goal (skip-neutral >fees, n>=40): 1h NO; 4h n=37/40.
+- Write lag ceiling met: max 1.04m / 0.20m / 0.06m.
+### 3. Verified Environment & Lock State
+- HEAD=ec76f76; dirty: 5 MD files only (no code edits).
+- Live Turso (ro=T, direct=T), LOCK=T, QFH=8af39ec8.
+- BTCUSDT=$49,916.10 (Binance Futures HTTP 200 at 17:12Z).
+- Outcome flags: b68/b95_close_hit=145/145; cal_state=0/145.
+- Auto-correction: NONE run (drift_bias=0 on Dec22; recheck
+  Dec23-27 drift_bias + qfh:752-763 raw repr next pass).
+### 4. Completed Milestones
+- Graded Dec22-23 pump: 1h 484-486, 4h 483, 1d 457 DIR/A=T.
+- Replayed 601 rows: 0 baseline EF mismatches vs stored.
+- Verified Dec19-27 factors; 4h rotated, Price Struct bled.
+- Intentionally left unchanged: all math, weights, UI, lock.
+### 5. Latest Audit Snapshot (Live Turso, 17:12Z)
+- 1h Dec23-27 (n=113): w95in=90.3%, wid=2.33%, skip n=84:
+  gross=+1.1, maker4=-2.9, taker10=-8.9, PF4=0.85; neut=93.1%.
+- 4h Dec23-27 (n=28): w95in=92.9%, wid=5.13%, skip n=21:
+  gross=+16.1, maker4=+12.1, taker10=+6.1, PF4=1.36; neut=71%.
+- 4h Dec19-27 skip n=37: +24.0 maker4 (ex-483: +8.9 maker4).
+- 1d Dec19-27 skip n=7: +108.7 maker4 (n small). 1w: 0 scored.
+- 1M id=104 (legacy): A=$49,436 vs projC=$38,969 (exp Jan 1).
+- Active: 1h 635 (A-HIT), 4h 633, 1d 612, 1w 427 (A-HIT).
+### 6. Anomalies, Health, Next Actions & Verdict
+- Dec23-27 ops: 0 miss/dup/viol/dbl-fail; CATS_BAD=none.
+- >1% r95 brk: 1h none, 1d none, 4h id=535 (+1.37%).
+- Blocker: payloads lack unrounded net_score/sigmas (0/601).
+- Next: 1) Copilot pass (id=535 + shock vr>=2/2.5 + drift_bias
+  + app.py R95 BREAK->HTF MAGNET skip 1M 104); 2) commit 5 MD
+  & PR; 3) track 4h to n=40 & optional cal_state/net_score log.
+- Verdict: DB/Display=LIVE | Auto=READY (1h 23:00P, 4h 01:00P,
+  1d/1w 05:00P) | Tradable=NO 1h, WATCH 4h (n=37/40), HOLD math.
+
+### 2026-12-27 17:30Z / 22:30P — Copilot Final Delta (RO+UI)
+- qfh:766 verified '*' (not '-'); def at :757; QFH=8af39ec8.
+- Dec23-27 drift_bias nonzero: 0/145 (zero auto-correction).
+- 4h id=535 (Dec24 12-16Z): H=49899.6 C=49349.9 > r95=49223;
+  DIR=F A=F; calm start vr=0.525, align=-0.699, EF=1.0.
+- Shock vr>=2.0/2.5 expands 1h 2.7-6.2%, 4h 0-4.2%, 1d 0%;
+  486->1.18/1.32, 483->1.0, 535->1.0; math stays locked.
+- app.py display-only R95 BREAK->HTF MAGNET shipped (:22,
+  :1682, :1749); py_compile + 6 smoke checks + diff PASS.
+- Blocker unchanged: net_score/sigmas/MC absent for replay.

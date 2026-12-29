@@ -1743,7 +1743,7 @@ if screen == "qf":
                 st.error(
                     "Both Scenario A and Scenario B are invalidated. No new trade "
                     "levels until the anchor is reached, the next window issues "
-                    "fresh levels, or admin recalibrates."
+                    "fresh levels, or Hammad approves an unlocked manual recovery."
                 )
             elif ("CONTRACT VIOLATION" in _qf_status
                   or _qf_status == "STAND ASIDE"):

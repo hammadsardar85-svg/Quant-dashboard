@@ -5517,7 +5517,11 @@ def test_horizon_bundle_uses_neutral_calibration_and_pkt_projected_closes():
         "windows": 3, "direction_hit": 2, "invalidation_held": 2,
         "high_hit": 1, "low_hit": 2, "volatility_tier_hit": 2,
         "scenario_a_hits": 1, "scenario_b_recoveries": 1, "double_failures": 1,
-        "rectification_summary": "Reduced Momentum weight 1.00x -> 0.90x",
+        "rectification_summary": (
+            "Reduced Momentum weight 1.00x -> 0.90x, "
+            "Increased Value Area weight 1.16x -> 1.16x, "
+            "tightened Sigma 0.95x -> 0.95x"
+        ),
         "calibration_multiplier": 1.2, "drift_bias_adjustment": 0.025,
         "velocity_elasticity": 0.75, "velocity_expansion_factor": 1.3,
         "htf_clamp_weight": 0.42, "effective_sigma_mult": 1.15,
@@ -5525,7 +5529,10 @@ def test_horizon_bundle_uses_neutral_calibration_and_pkt_projected_closes():
         "logbook": [{
             "lesson": "Momentum was wrong",
             "outcome": {"root_cause": "bearish_drift_overshoot",
-                        "rectification_summary": "Reduced Momentum weight 1.00x -> 0.90x"},
+                        "rectification_summary": (
+                            "Reduced Momentum weight 1.00x -> 0.90x, "
+                            "Increased Value Area weight 1.16x -> 1.16x, "
+                            "tightened Sigma 0.95x -> 0.95x")},
         }],
     })
     assert "Active sigma multiplier" in audit_html and "×1.20" in audit_html
@@ -5538,8 +5545,18 @@ def test_horizon_bundle_uses_neutral_calibration_and_pkt_projected_closes():
     assert "Velocity tail Eᵥ" in audit_html and "1.300" in audit_html
     assert "HTF clamp weight" in audit_html and "0.420" in audit_html
     assert "Effective sigma μ" in audit_html and "1.150" in audit_html
-    assert "Mistake diagnosis" in audit_html and "Audit Team rectification" in audit_html
-    assert "[HISTORICAL · applied: false] Reduced Momentum weight" in audit_html
+    proposal_header = (
+        "READ-ONLY Proposal (NOT applied · LOCKED — send to Hammad for approval):"
+    )
+    assert "Mistake diagnosis" in audit_html and proposal_header in audit_html
+    assert "Reduced Momentum weight 1.00x -&gt; 0.90x" in audit_html
+    assert "Unchanged (rounded) Value Area weight 1.16x -&gt; 1.16x" in audit_html
+    assert "Unchanged (rounded) Sigma 0.95x -&gt; 0.95x" in audit_html
+    assert "Increased Value Area" not in audit_html
+    assert "tightened Sigma" not in audit_html
+    recovery_html = panels.qf_auto_recovery_notice_html()
+    assert "Auto-recalibration is STRICTLY OFF — manual Hammad approval required." in recovery_html
+    assert "auto-recalibrating" not in recovery_html
     store.close()
 
 

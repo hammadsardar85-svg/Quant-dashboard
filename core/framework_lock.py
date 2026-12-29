@@ -162,7 +162,8 @@ def require_unlocked(
     if not _verify_unlock(env):
         raise FrameworkLockError(
             f"{action} is locked; configure a verified unlock passphrase "
-            "with QF_UNLOCK_PASSPHRASE and QF_UNLOCK_PASSPHRASE_SHA256."
+            "with QF_UNLOCK_PASSPHRASE and QF_UNLOCK_PASSPHRASE_SHA256. "
+            "Locked — ask Hammad or send this file to Hammad for rectification."
         )
 
 

@@ -1519,7 +1519,10 @@ def recalibrate_horizon_anchors_once(store, m, now_ms: int,
                                      *, force: bool = False) -> dict:
     """Create fresh versioned rows for all five independent horizons on explicit force."""
     if not force:
-        raise RuntimeError("QF anchors are immutable unless an explicit forced recalibration is requested.")
+        raise RuntimeError(
+            "QF anchors are immutable unless an explicit forced recalibration is requested. "
+            "Locked — ask Hammad or send this file to Hammad for rectification."
+        )
     from core.framework_lock import require_unlocked
     require_unlocked("Forced horizon-plan recalibration")
     if store is None or not all(hasattr(store, method) for method in (

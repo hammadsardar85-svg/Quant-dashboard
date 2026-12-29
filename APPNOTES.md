@@ -342,3 +342,17 @@ Table fields: ALL n/win%/mean bps/PF; HIGH n/DIR%/win%/mean/PF.
   drift_bias=0/145, 4h id=535 calm-start (vr=0.525), and
   shipped display-only R95 BREAK->HTF MAGNET in app.py
   (:22/:1682/:1749, smoke PASS, QFH=8af39ec8 untouched).
+
+## 2026-12-29 18:45Z / 23:45P — QF Governance & Audit Note
+- Live Turso ro=T/direct=T; QFH=8af39ec8; LOCK=True.
+- GOVERNANCE: Auto-recalibration STRICTLY OFF. Only Hammad
+  approves rectification; contributors audit/read only and
+  must send proposals to Hammad (no auto-apply).
+- Screenshot check: "Audit Team rectification" = unapplied
+  Dec16 shadow proposals (0/341 live recalibrations; UI
+  wording fix queued in ui/panels.py & audit formatter).
+- Timeline/spot audit rule added: log level-at-time hour
+  error + internet spot check (Dec21-29 matched ~$20-$50).
+- Status: 1h PAUSE; 4h post-Dec19 n=46/40 PF4=1.470
+  (WATCH/cautious, ex-483=+8.40); 1M 104 exp Jan1 05:00P.
+- Cleanup: remove stray `1.0`. Details: MEMORY.md.

@@ -1709,3 +1709,63 @@
 - app.py display-only R95 BREAK->HTF MAGNET shipped (:22,
   :1682, :1749); py_compile + 6 smoke checks + diff PASS.
 - Blocker unchanged: net_score/sigmas/MC absent for replay.
+
+### 2026-12-29 18:14Z / 23:14P — QF Dual-Book Audit
+- Source: live Turso (ro=T, direct=T); HEAD=28a7c30.
+- Lock: LOCK=True; QFH=8af39ec8f9efe853; spot=$47,953.90.
+- HARD RULE: Auto-recalibration is STRICTLY OFF for QF.
+  drift_bias!=0: 0/65; UI/state text scan queued next.
+- Book 2 (App): 1h 50/50, 4h 13/13, 1d 3/3, 1w 2/2, 1M 1/1;
+  0 miss/dup/stale/viol/dbl/bad_cats; max lag 2.08m.
+  Docs tracked/clean; R95 magnet intact (UI unrendered).
+- Book 1 (Closures): 1w 427 (Dec21-28) DIR=T A=T r68/r95 IN;
+  1d 612 DIR=T A=T IN; 1d 644 DIR=T A=T IN (EF=1.07);
+  0 >1% r95 wick breaks since Dec27 17:00Z.
+- Accuracy (skip-neutral, dedup):
+  1h all n=409 DIR=49.6% PF4=1.087 PF10=0.833 med=-0.4.
+  1h fresh n=48 DIR=50.0% RANGE=72.9% PF4=1.196 PF10=0.783.
+  4h all n=135 DIR=44.4% PF4=0.989 PF10=0.894 med=-4.2.
+  4h fresh Dec27-29 n=13 (post-contract check queued).
+  1d all n=25 PF4=1.686 ex-top=+27.8; 1w n=3 DIR=100%.
+- 1M id=104 expires Jan 1 00:00Z / 05:00 PKT.
+- Verdict: DB=LIVE | Auto=READY | 1h=PAUSE | 4h=WATCH |
+  Math=LOCKED (no formula edit). Details: QF_ACCURACY_AUDIT.
+
+### 2026-12-29 18:45Z / 23:45P — Policy Lock + Audit Fix
+- Rectification owner: HAMMAD ONLY; auto-recal STRICTLY OFF.
+  Contributors/bots: read/survey/audit only; send proposals
+  to Hammad. No edits without explicit Hammad prompt.
+- Screenshot/DB check: 0 live recalibrations; 0/341
+  recalibrat text or auto_recovery. 337/341 nonzero
+  proposed_rectification = unapplied shadows from Dec14-16
+  4-row legacy state (4h: .9529/+.0338/.8939). Exceptions:
+  4h 358 (+.0338) & 1w 207 (+.1500) legacy payload fields.
+- 1h id=699 wick-vs-r95 confirmed expected design.
+- 4h CORRECTION (open>=Dec19Z): skip-neutral PASSED 46/40
+  (ALL=64); DIR=50.0% gross=+20.67 maker4=+16.67
+  taker10=+10.67 PF4=1.470 PF10=1.275 med=+0.62
+  ex-483=+8.40. Old 89 pre-Dec19 rows lost -9.63 maker4.
+  Dec27-29 n=13 maker4=-16.8 (one ~-132 bps loss).
+- 1h remains PAUSE (overall maker4=+1.87, taker10=-4.13).
+- Audit gap to log: level-at-time / H-L hour error, candle
+  path MAE, & internet spot cross-check (Dec21-29 spot
+  matched Binance perp within $20-$50 / 0.05-0.10%).
+- Stray file `1.0` flagged for cleanup. QFH=8af39ec8 LOCKED.
+
+### 2026-12-29 19:00Z / 2026-12-30 00:00P — Final Delta
+- Stray file 1.0 deleted; QFH=8af39ec8 LOCKED.
+- UI/lock copy shipped (4 focused tests PASS):
+  READ-ONLY Proposal header, Unchanged (rounded),
+  auto-recal STRICTLY OFF, Hammad-only lock errors.
+  Edited: ui/panels.py, core/framework_lock.py,
+  core/qf_selfaudit.py, app.py (hunk 1), 3 tests.
+- Level-at-Time audit (Dec19-29, RO Turso + Binance):
+  1h (n=258): H=0.401h L=0.318h vs rand 0.313h;
+    close MAE $217.26 (0.46%).
+  4h (n=64): H=1.565h L=1.368h vs rand 1.328h;
+    close MAE $423.84 (0.89%).
+  1d (n=10): H=8.183h L=10.150h vs rand 7.999h;
+    close MAE $1,170.35 (2.46%).
+- Next (AFTER commit): add timeline MAE logging to
+  run_qf_audit_books.py; inspect timing code before
+  hiding random clock stamps or testing a timing fix.

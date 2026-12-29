@@ -46,8 +46,12 @@ def test_integrity_mismatch_and_unverified_unlock_are_rejected(tmp_path):
     _copy_framework(clean_root)
     clean_env = {}
     verify_framework_lock(clean_root, clean_env)
-    with pytest.raises(FrameworkLockError, match="passphrase"):
+    with pytest.raises(FrameworkLockError, match="passphrase") as error:
         require_unlocked("test mutation", clean_root, clean_env)
+    assert (
+        "Locked — ask Hammad or send this file to Hammad for rectification."
+        in str(error.value)
+    )
 
     phrase = "local-test-unlock"
     clean_env["QF_UNLOCK_PASSPHRASE"] = phrase

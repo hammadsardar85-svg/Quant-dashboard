@@ -2934,6 +2934,32 @@ def qf_plain_outlook_html(sim: dict) -> str:
                      "up" if "Bullish" in formation else "down" if "Bearish" in formation else "neutral")
 
 
+_QF_RECTIFICATION_HEADER = (
+    "READ-ONLY Proposal (NOT applied · LOCKED — send to Hammad for approval):"
+)
+
+
+def _qf_rectification_display_summary(summary: object) -> str:
+    pattern = re.compile(
+        r"\b(?:Increased|Reduced|widened|tightened|shifted|updated)\s+"
+        r"(?P<label>.+?)\s+(?P<old>[+-]?(?:\d+(?:\.\d*)?|\.\d+)x?)"
+        r"\s*->\s*(?P<new>[+-]?(?:\d+(?:\.\d*)?|\.\d+)x?)"
+    )
+
+    def clarify_rounded_change(match: re.Match) -> str:
+        old = match.group("old")
+        new = match.group("new")
+        try:
+            unchanged = float(old.rstrip("x")) == float(new.rstrip("x"))
+        except ValueError:
+            unchanged = False
+        if unchanged:
+            return f"Unchanged (rounded) {match.group('label')} {old} -> {new}"
+        return match.group(0)
+
+    return pattern.sub(clarify_rounded_change, str(summary))
+
+
 def qf_horizon_audit_html(audit: dict) -> str:
     """Horizon mistake review from completed forecast windows."""
     windows = int(audit.get("graded_windows", audit.get("windows")) or 0)
@@ -2961,9 +2987,10 @@ def qf_horizon_audit_html(audit: dict) -> str:
             diagnosis = outcome.get("root_cause") or item.get("lesson") or "Graded outcome saved"
             rectification = outcome.get("rectification_summary") or \
                 "No rectification summary recorded."
+            rectification = _qf_rectification_display_summary(rectification)
             entries.append(
                 "<li><strong>Mistake diagnosis:</strong> "
-                f"{html.escape(str(diagnosis))}<br><strong>Audit Team rectification:</strong> "
+                f"{html.escape(str(diagnosis))}<br><strong>{html.escape(_QF_RECTIFICATION_HEADER)}</strong> "
                 f"{html.escape(str(rectification))}</li>")
         return "<p class='muted'>Audit Team post-mortems</p><ul>" + "".join(entries) + "</ul>"
 
@@ -3028,27 +3055,22 @@ def qf_horizon_audit_html(audit: dict) -> str:
     body += (f"<p>{badge} <strong>Latest root cause:</strong> "
              f"{html.escape(str(audit.get('root_cause') or audit.get('mistake') or '—'))}</p>")
     rectification_summary = audit.get("rectification_summary")
-    if rectification_summary:
-        from core.qf_policy import RECTIFICATION_APPLY_MODE
-
-        if RECTIFICATION_APPLY_MODE == "audit_only":
-            rectification_summary = (
-                f"[HISTORICAL · applied: false] {rectification_summary}")
-    body += (f"<p><strong>Latest Audit Team rectification:</strong> "
-             f"{html.escape(str(rectification_summary or '—'))}</p>")
+    rectification_summary = (
+        _qf_rectification_display_summary(rectification_summary)
+        if rectification_summary else "—"
+    )
+    body += (f"<p><strong>{html.escape(_QF_RECTIFICATION_HEADER)}</strong> "
+             f"{html.escape(rectification_summary)}</p>")
     body += audit_history()
     return card_html("Horizon Self-Audit & Mistake Review", body,
                      "warn" if audit.get("mistake") else "neutral")
 
 
 def qf_auto_recovery_notice_html() -> str:
-    """Explain that a double-invalidated plan was retained and automatically replaced."""
-    message = (
-        "Both Scenario A and Scenario B invalidated — logging post-mortem to audit memory "
-        "and auto-recalibrating."
-    )
+    """Clarify that double-failure recovery requires manual approval."""
+    message = "Auto-recalibration is STRICTLY OFF — manual Hammad approval required."
     return card_html(
-        "Automatic plan recovery",
+        "Plan recovery — approval required",
         f"<p role='status'>{html.escape(message)}</p>",
         "warn",
     )

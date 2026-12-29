@@ -886,8 +886,8 @@ def test_qf_both_invalidated_shows_hold_message(app, monkeypatch):
 
     expected = (
         "Both Scenario A and Scenario B are invalidated. No new trade levels "
-        "until the anchor is reached, the next window issues fresh levels, "
-        "or admin recalibrates."
+        "until the anchor is reached, the next window issues "
+        "fresh levels, or Hammad approves an unlocked manual recovery."
     )
     assert not at.exception, [error.value for error in at.exception]
     assert any(expected in item.value for item in at.error)

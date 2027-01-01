@@ -356,3 +356,149 @@ Table fields: ALL n/win%/mean bps/PF; HIGH n/DIR%/win%/mean/PF.
 - Status: 1h PAUSE; 4h post-Dec19 n=46/40 PF4=1.470
   (WATCH/cautious, ex-483=+8.40); 1M 104 exp Jan1 05:00P.
 - Cleanup: remove stray `1.0`. Details: MEMORY.md.
+
+## 2026-12-29 19:20Z / Dec 30 00:20P — X+Y Audit Mandate
+- origin/main=4c6ff25; QFH=8af39ec8; LOCK=True; ro=T.
+- UI clock displays kept intact (zero revert needed).
+- Auto-recal STRICTLY OFF; shadow research ONLY (Hammad).
+- Separate X+Y form queued (macro->micro step grading,
+  Y=+/-0.5%, X=+/-10-20m/30-60m/2-4h, joint 60-70% goal).
+- Shadow study queued: 4h miss spillover (~30-120m decay)
+  + first-passage time + UTC vol clock. Details: MEMORY.md.
+
+## 2026-12-29 20:05Z / Dec 30 01:05P
+- PR 4c6ff25 ready; QFH=8af39ec8; recal OFF.
+- Audit fixed: spillover noise (p>=0.16);
+  midpoint beats MC; Y caps 1h/4h X&Y.
+- Bugs cleared: APPNOTES dup & 19:51Z leak.
+- Silos kept separate; parked UI note saved.
+- Next: 1 lean shadow test (drifted-BM +
+  FPT + 90d vol-clock). See MEMORY.md.
+
+## 2026-12-29 20:20Z / Dec 30 01:20P
+- QFH=8af39ec8 LOCKED; auto-recal OFF.
+- Bench done: BM/vol-clock fail random;
+  drop UTC clock tweaks. Cond-IG cuts
+  A_tgt MAE 54-60% (check proxy trap!).
+- Verdicts: 1h PAUSE | 4h WATCH |
+  1d->n=40 | 1w ANCHOR | 1M exp Jan1 05P.
+- Focus next: 1 final RO check (IG vs
+  early-const + 3x Step1 Low err). No
+  math/UI edit. Details: MEMORY.md.
+
+## 2026-12-29 20:41Z / Dec 30 01:41P
+- App: WATCH | QFH=8af39ec8 LOCKED | RO.
+- UI/Discord/worker: unverified this run.
+- Focus: 4h/1d/2d/1w/1M accuracy (no fee
+  scalp chatter); MCP=PENDING SETUP.
+- Cond-IG PARKED (97% proximity illusion
+  on 1h, n=9 on 4h). Recheck >= Jan 8.
+- #1 lead: Step-1 C/L biased low (+$96/
+  +$145 1h; +$213/+$276 4h; H unbiased).
+- Rollover: 1M id=104 Jan 1 00Z / 05P.
+- Next: 1 RO Step-1 + 1d check; no edits.
+
+## 2026-12-29 20:48Z / Dec 30 01:48P
+- Ops: WATCH | QFH=8af39ec8 | drift=0/5.
+- Active 5/5 OK; 1d 675 & 1M 104 HIT.
+- Rollover: 1d/4h 05:00P; 1M Jan1 05:00P.
+- Timeline md verified 19:59Z; MCP OFF.
+- Bug lead: 4h S1 dn C +$430 (4.1x up),
+  L +$250 med (+$135 even on up!).
+- Next: 1 RO check of S1 candle builder
+  math. No edits. Details: MEMORY.md.
+## 2026-12-29 20:55Z / Dec 30 01:55P
+- Ops: WATCH | QFH=8af39ec8 LOCKED.
+- Fixed APPNOTES 20:48Z 4x dup paste.
+- SMOKING GUN: S1 dips hard first
+  (up lw 3x actual, dn 4.3x up; 50%
+  4h dn rows had +net_drift!).
+- Next: 1 RO read of MC path gen &
+  selector. No edits. See MEMORY.md.
+
+## 2026-12-29 21:01Z / Dec 30 02:01P
+- Ops: WATCH | QFH=8af39ec8 | dup cleared.
+- 4h/1d roll 05:00P; 1M Jan1 05:00P.
+- SMOKING GUN: 1h & 4h share identical
+  ~2x-scaled 4-step wave (S1 dip on >=0,
+  S3 +spike on <0). Prime suspect: fixed
+  RNG seed or neg candidate_scale.
+- Fixed floor split & invalid raw-$ r.
+- Next: 1 RO seed/skew/argmin check.
+
+## 2026-12-29 21:25Z / Dec 30 02:25P
+- CLOSED: QFH=8af39ec8 stays LOCKED.
+- Zero math/UI edits; recal OFF (0/5).
+- Cause: frozen SEED=42 argmin path
+  (S3 ~30%<orig across all 4 groups)
+  + +iv_skew left-tail (BTC put skew).
+- Use Inv/A_tgt/macro; skip S1/S3 shape.
+- Next: rollovers only. MCP=OFF.
+
+## 2027-01-01 19:16Z / Jan 2 00:16P
+- Gate: KEEP LOCKED (8af39ec8); no read.
+- MCP=PENDING OFF; closed>=Jan 8 skipped.
+- Verify now: 1M Jan1 rollover + Dec19+
+  PF4/PF10/drift=0/b68/b95. See MEMORY.
+
+## 2027-01-01 19:22Z / Jan 2 00:22P
+- Ops: WATCH/DEGRADED (4 CV: 1h=2, 4h=2).
+- QFH=8af39ec8 LOCK; recal=0/5; MCP=OFF.
+- 1M ROLL PASS: 104 HIT -> 768 ACT (3.9s).
+- Active 5/5 (1.9-3.9s); 0 flag/cat gaps.
+- 1h PAUSE | 4h WATCH(thin) | 1d n=13/40.
+- Dedupe MEM 19:16Z; UI/Discord UNVER.
+- Next: 1 RO check of 4 CV rows. See MEM.
+
+## 2027-01-01 19:26Z / Jan 2 00:26P
+- Ops: DEGRADED (SCORING BUG SUSPECT).
+- QFH=8af39ec8 LOCK; recal=0/5; MCP=OFF.
+- 4h id=753 cls<InvA yet InvHeld=True!
+  Inv% headlines SUSPECT til verified.
+- 4 CV (Dec19-22, 0 since): A->B label.
+- config/ = non-QF weekly_macro JSON.
+- MEM dedupe OK; next: RO InvA audit.
+
+## 2027-01-01 19:33Z / Jan 2 00:33P
+- Ops: WATCH (QFH=8af39ec8; MCP=OFF).
+- CV(4)=pre-e9bb71f (Dec19-22); 0 new.
+- InvA Held (Str/Cls/Wck): 1h 95/94/87
+  4h 91/90/79 (20.7% wk!) | 1d 100%.
+- 1d id=706 CLEARED (hi 50172<50265).
+- Next: 0-credit confirm-rule read for
+  4h id=753 before commit. See MEMORY.
+
+## 2027-01-01 19:44Z / Jan 2 00:44P
+- Ops: DEGRADED (REAL INV-LAG BUG).
+- QFH=8af39ec8 LOCK; MCP=PENDING OFF.
+- Bug: obs_start=created_ms(+1.9-3.9s)
+  vs stamps>=start_ms drops 1h/4h/Mon
+  bars (explains id=753,424,595).
+- Streamlit boot PASS; UI look UNVER.
+- Next: lock/caller grep, then review
+  minimal fix. Hold commits. See MEM.
+
+## 2027-01-01 19:47Z / Jan 2 00:47P
+- Ops: DEGRADED (LIVE+GRADER LAG BUG).
+- Lock: qf_horizons+quant_forecast OK;
+  quant_forecast:610 already floored.
+- Fix scope: qf_selfaudit.py ONLY
+  (L530, L1639, L1656; unlocked).
+- Awaiting Hammad OK to patch+test.
+- MCP=OFF; recal=0/5. See MEMORY.md.
+
+## 2027-01-01 20:04Z / Jan 2 01:04P
+- Ops: HOLD (patch staged, uncommit).
+- QFH=8af39ec8 OK; 12 policy PASS;
+  228P/1F (worker v0!=1 triage).
+- Flips: 1h 5(94.0%) 4h 2(89.0%)
+  incl 424,595,753; 0 A_tgt; 1d 12/13.
+- Note: 6 rows at 61.9-63.3s cluster.
+- Next: review diff + worker fail.
+
+## 2027-01-01 20:06Z / Jan 2 01:06P
+- Ops: READY FOR ATOMIC QF COMMIT.
+- Diff +16/-5 PASS; QFH=8af39ec8 OK.
+- Worker fail=old v0 guard (unrel).
+- Commit1: selfaudit+policy+docs.
+- Keep non-QF & Dec29 scripts out.

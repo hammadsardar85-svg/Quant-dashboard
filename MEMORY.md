@@ -1769,3 +1769,339 @@
 - Next (AFTER commit): add timeline MAE logging to
   run_qf_audit_books.py; inspect timing code before
   hiding random clock stamps or testing a timing fix.
+
+### 2026-12-29 19:20Z / Dec 30 00:20P — X+Y Research Mandate
+- Push verified: 4c6ff25 on origin/main; QFH=8af39ec8.
+- UI timelines UNTOUCHED (no revert needed; Hammad keeps
+  current clock displays, do NOT hide into vague bands).
+- Local uncommitted (QF only): run_qf_audit_books.py
+  (line 886 telemetry) + tests/test_qf_timeline_audit.py
+  (4/4 PASS, 403/429 handled).
+- Live baseline (Dec19-29):
+  1h n=259: X H=0.402h L=0.317h (rand .313h), Y 0.4563%;
+  4h n=64:  X H=1.565h L=1.368h (rand 1.328h), Y 0.8900%;
+  1d n=10:  X H=8.183h L=10.15h (rand 7.999h), Y 2.4572%.
+- Tolerance clarified: +/-0.5% fits Y (price); X (time)
+  uses +/-10/20m (1h), +/-30/60m (4h), +/-2/4h (1d).
+- Spillover hypothesis (shadow test ONLY, auto-recal OFF):
+  missed 4h block may disturb next block (~1-5h overreact,
+  ~2h post-funding spread tail, 5m/1h neg autocorr).
+  Test S(dt)=g*e_(t-1)*exp(-dt/L), L={30,60,90,120}m.
+- Timing formulas queued (shadow ONLY): Inverse Gaussian
+  first-passage median/mode + UTC vol-weighted clock.
+
+### 2026-12-29 20:05Z / Dec 30 01:05P
+- PR ready: 4c6ff25; QFH=8af39ec8 LOCKED.
+- Auto-recal OFF; silos strictly separate.
+- Fixed audit (Dec19-29, RO Turso):
+  1h 5m +-10m: X 66.3% vs rand 68.7%;
+    Y avg 52.1%; X&Y 34.6% (Y caps it).
+  4h 15m +-15/30m: X 19.2/46.5% vs
+    rand 14.3/43.8%; X&Y 6.3/13.7%.
+  1d 15m +-2h: X 41.7% vs 39.4%; X&Y 0%.
+- Spillover (n=63 boundary): all p>=0.16
+  (old r=0.6029 was fixed-dt anchor bug).
+- Midpoint beats MC: 1h H .265 vs .347h,
+  L .297 vs .352h; 4h H 1.09 vs 1.19h.
+- Parked UI note (Hammad approval only):
+  'Timeline invalidated — new below'.
+- Next: 1 shadow test (drifted-BM median,
+  2-barrier FPT, 90d UTC vol-clock).
+
+### 2026-12-29 20:20Z / Dec 30 01:20P
+- Shadow bench done (QFH=8af39ec8 LOCKED):
+  Drift-BM & 90d vol-clock FAIL to beat
+  both MC and Midpoint (Arcsine Law).
+  1h n=146: MC .349/15.8% mid .290/0.7%
+    BM .303/6.2% rand .355/12.3%.
+  4h n=47: MC 1.327/4.3% mid 1.165/0.0%
+    BM 1.140/4.3% (-1.5m noise) rand 7.4%.
+  1d n=8: under-sampled (skip timing).
+- Cond-IG A_tgt ETA (touched OOS only):
+  1h n=78 .154 vs .335h; 4h n=24 .590 vs
+  1.469h; 1d n=5 4.942 vs 10.725h.
+  AUDIT FIRST: proximity / constant-early
+  baseline & Spearman r (no live edit).
+- Asymmetry bug-lead (Y-axis focus):
+  1h/4h Step1 Low err ~3x High err;
+  1d High MAE ~2.3x Low err (n=10).
+- Silo verdicts (recal OFF, uncoupled):
+  1h=PAUSE (PF10 .78-.83, range only);
+  4h=WATCH/CAUTIOUS (PF4 1.47, tail risk);
+  1d=ACCUMULATE n->40 (PF4 1.69);
+  1w=ANCHOR n=3; 1M id=104 exp Jan1 05:00P.
+- Permanent audit scale: PF4/PF10, H/L
+  asym ratio, X-both vs rand, IG check.
+- Stop wasting credits on UTC vol-clock.
+
+### 2026-12-29 20:41Z / Dec 30 01:41P
+- Verdict: WATCH (core LOCKED, 8af39ec8).
+- Scope: Swing focus (4h/1d/2d/1w/1M); no
+  1h fee/scalp talk. Main: levels+app OK.
+- Live RO Turso: backend=turso, direct=T.
+- UI/Discord/worker/drift: unverified now.
+- 1M id=104 rollover: Jan 1 00Z / 05P.
+- Cond-IG ETA PARKED (proximity illusion):
+  1h n=39 dist=.131% touch=.125h (12.5%);
+  IG .173 vs const .177 (14s), mid .324;
+  Near const wins (.087 vs .096); r=.48.
+  4h n=9 far IG 1.802 vs mid 1.062 (bad).
+  Recheck >= 2027-01-08 or 4h n>=40.
+- #1 BUG LEAD: Step-1 proj C & L too low:
+  Actual C<orig: 1h 51.4%, 4h 51.6% (flat)
+  1h n=259: H -$4, C +$96, L +$145;
+    wick floor 131/259 (50.6%).
+  4h n=64: H +$17, C +$213, L +$276;
+    wick floor 38/64 (59.4% = all dn).
+  -> 66-77% is Step-1 Close bias, not mkt.
+- Next 1 RO check: Step-1 med/up-vs-dn +
+  1d Step-1 + check QF_TIMELINE mtime.
+  No math/UI edits until proven.
+
+### 2026-12-29 20:48Z / Dec 30 01:48P
+- Ops: WATCH (core/DB PASS); QFH=8af39ec8
+  LOCKED; drift!=0 is 0 across all 5 silos.
+- Active: 1h 702(63s) 4h 701(63s) 1d 675
+  HIT(2.7s) 1w 643(2.9s) 1M 104 HIT(legacy).
+- QF_TIMELINE_ACCURACY.md verified 19:59Z.
+- UI/Discord/worker unverified; MCP OFF.
+- Rollovers PKT: 1d/4h Dec30 05:00P;
+  1M id=104 Jan1 05:00P (51h12m).
+- Step-1 root-cause narrowed (align OK,
+  proj_open-orig=$0.00 everywhere):
+  4h n=65: up(27) C -$106 L +$135;
+    dn(38) C +$430(+.93%) L +$368;
+    med H -$15 L +$250 C +$48 (mean +208);
+    wick floor 38/65 (=all dn candles).
+  1h n=260: up(125) C -$86 L +$57;
+    dn(135) C +$267 L +$228; floor 131/260.
+  4h S2-3 C med -$112/-$129; S4 wide.
+  1d n=10: S1-3 C -$198/-$424/-$611;
+    S5-6 +$254/+$277 (hold until n=40).
+- IG gap resolved: 78/24=90d vs 40/9=Dec19+.
+- Next: 1 RO check of projected_candles[0]
+  builder + proj vs actual Step-1 move.
+
+### 2026-12-29 20:55Z / Dec 30 01:55P
+- S1 dip-first SMOKING GUN (not wick
+  floor, not alignment; QFH=8af39ec8):
+- Up group has ~3x lower wick, normal
+  upper wick (path dips hard first):
+  4h >=0 n=27: lw $289 vs $98 (2.94x)
+    uw $93 vs $86 (1.08x);
+    L-orig -.598% vs -.245%.
+  1h >=0 n=125: lw $138 vs $42 (3.31x)
+    uw $45 vs $41 (1.11x).
+- Dn group plunges 4.3-4.9x harder:
+  4h <0 n=38: mv -.736% vs +.170% up
+    (actual -.055%); H-brk 25/38(66%)
+    L-brk 6/38(16%); drift 19+/19-!
+  1h <0 n=135: mv -.514% vs +.105% up
+    H-brk 79/135(59%); drift 53+/82-.
+- Implied S1 mean move vs actual:
+  4h -.398% vs +.048%; 1h -.207% vs 0.
+- Copilot missed S1 dip-first shape.
+- Ops: APPNOTES 20:48Z deduped (4x).
+- Next: 1 RO read of MC path gen +
+  drift/skew/selector in qf_horizons.
+
+### 2026-12-29 21:01Z / Dec 30 02:01P
+- Ops: WATCH | QFH=8af39ec8 LOCKED; dup=1.
+- Rollover PKT: 1h 702 closed 02:00P;
+  4h 701 & 1d 675 close 05:00P; 1M Jan1.
+- Corrections:
+  1) Wick floor NOT 0/27+38/38: actual
+     4h up 9/27(33%) dn 29/38(76%);
+     1h up 50/125(40%) dn 81/135(60%).
+  2) Copilot r=.2472 invalid (raw $close
+     vs drift); valid: 19/37(51.4%) 4h
+     drift>0 still have S1 C<origin.
+- NEW SMOKING GUN: identical ~2x-scaled
+  4-step wave in 1h & 4h (sqrt4=2.0):
+  drift>=0: S1 dips (L -.464/-.855% =
+    3.2-3.4x H), S2-3 rally, S4 fades.
+  drift<0: S1-2 drop, S3 POSITIVE spike
+    (+.057/+.119%, 2.09x!), S4 drops.
+  Suspect: fixed RNG seed / neg scale /
+  iv_skew (not uniform skew+jump alone).
+- Next: 1 RO check (RNG seed, iv_skew,
+  argmin, drift vs %move). No edits.
+
+### 2026-12-29 21:25Z / Dec 30 02:25P
+- AUDIT CLOSED — NO MATH CHANGE.
+- QFH=8af39ec8 LOCKED; recal OFF (0/5).
+- Root cause proven (read-only code):
+  1) L32 SEED=42; L3319 default_rng(42)
+     + L3411-3417 argmin picks 1 jagged
+     path from a frozen noise draw.
+     Proof (Step % < origin, S1->S4):
+     1h>=0: 42.1 37.3 30.2 0.8 (n=126)
+     1h <0: 60.7 59.3 29.6 96.3 (n=135)
+     4h>=0: 51.4 48.6 29.7 0.0 (n=37)
+     4h <0: 67.9 67.9 32.1 96.4 (n=28)
+     (S3 ~30% < orig in ALL 4 groups!)
+  2) L3227 iv_skew >0 (90% of rows,
+     +5.5/+5.8) via -skew*|student|
+     adds left-tail downside stretch.
+  3) Fixed r(drift, S1 %): 1h +.3034,
+     4h +.3661, 1d -.3757 (n=10).
+  4) sigma_total not stored (0/261,0/65).
+- Decision: KEEP SEED=42 & math locked.
+  Trust Inv/A_tgt/macro; ignore micro
+  S1 dip & S3 spike shapes when trading.
+- Stop probing; next: rollovers only.
+
+### 2027-01-01 19:16Z / Jan 2 00:16P
+- qf-quant-audit gate (NO live DB read;
+  MCP=PENDING OFF; Dec29 baseline only).
+- Math stays LOCKED (8af39ec8); recal OFF.
+- Closed ledger skipped (recheck>=Jan 8).
+- Overdue check: 1M id=104 Jan1 05:00P
+  rollover (~19h ago) UNVERIFIED.
+- Next: 1 RO pull (1M roll, drift=0,
+  Dec19-Jan1 PF4/PF10, b68/b95, 1d->n=40).
+### 2027-01-01 19:22Z / Jan 2 00:22P
+- Live RO Turso (direct=T, ro=T); QFH=
+  8af39ec8 LOCKED; recal OFF (0/5 drift).
+- 1M ROLL PASS: id=104 HIT scored Jan 1;
+  fresh id=768 ACTIVE (lag 3.9s).
+- Active 5/5 (lag 1.9-3.9s, 0 dup/miss);
+  0 missing flags; 0 CATS_BAD (9 cats).
+- DEFECT: 4 CONTRACT VIOLATION rows
+  (1h=2, 4h=2; 0 DOUBLE FAIL) -- triage!
+- Dec19+ OOS (1h 331, 4h 82, 1d 13):
+  1h PAUSE: Inv95.5 Dest53.8 DIR45.0
+    PF4 .91 PF10 .68 wrst -214.6 bps.
+    b68 76.4 b95 94.0 H/L .925.
+  4h WATCH(thin): Inv91.5 Dest47.6
+    DIR50.0 PF4 1.19 PF10 1.04 med +.62
+    ex+ +1.66(-2.34n4) wrst -278.3 bps.
+    b68 74.4 b95 92.7 H/L 1.066.
+  1d ACCUM(27->40): Inv100 Dest61.5
+    DIR58.3 PF4 1.41 ex+ -12.86 -400.1.
+    H/L 2.114x ($1446/$684); b68 69.2.
+  1w ANCHOR n=1; id=643 HIT(roll Jan4).
+- Closed ledger skipped (>=2027-01-08).
+- UI/Discord/worker UNVERIFIED; MCP OFF.
+- Next: 1 RO inspect of 4 CV rows +
+  worst 4h/1d losses. Dedupe 19:16Z.
+
+### 2027-01-01 19:26Z / Jan 2 00:26P
+- SCORING BUG SUSPECT (QFH=8af39ec8
+  LOCKED; recal OFF; MCP=PENDING OFF).
+- id=753 (4h Dec31, bull, orig 51051.2,
+  InvA<50357.7, cls 49630.7, -278bps)
+  logs invalidation_held=True! Inv%
+  stats NOW SUSPECT until OHLC audit.
+- 4 CV rows ALL Dec19-22 (0 last 10d):
+  390/461/468/469. A_tgt 1-8bps from
+  orig -> hit A -> swept InvA (+0.5%)
+  -> forbidden A_HIT->B_ACT/HIT label.
+  A_tgt==proj_close 4/4 (not math!).
+- 1d id=706 (Dec30 bear, InvA>50265.3,
+  cls 49973.8, -400.1bps): check wick.
+- config/ = weekly_macro_config.json
+  (NON-QF; keep out of QF commits).
+- MEM 19:16Z dedupe verified (=1).
+- Next: 1 RO selfaudit.py + true InvA
+  recompute across Dec19+ (1h/4h/1d).
+
+### 2027-01-01 19:33Z / Jan 2 00:33P
+- INV AUDIT (QFH=8af39ec8 LOCK; recal
+  OFF; RO Turso; MCP=PENDING OFF).
+- 4 CV rows (Dec19-22) = pre-e9bb71f;
+  0 CV since Dec23; no regression.
+- qf_selfaudit tests InvA (not InvB)
+  via confirmed closes (qf_invalidation
+  .py), NOT endpoint close or wicks.
+- Stored / Endpoint / Wick hold (Dec19+):
+  1h(331): 95.5% / 94.3% / 87.0% (43w)
+  4h(82):  91.5% / 90.2% / 79.3% (17w)
+  1d(13): 100.0% /100.0% /100.0% (0w)
+- 1d id=706 hi 50172.3 < InvA 50265.3.
+- TRADER RISK: 20.7% 4h wick breach!
+- 7 mismatches: 4 1h (424,563,585,595)
+  3 4h (370,390 F/T,753). Need exact
+  qf_invalidation rule to clear id=753.
+- Closed ledger skipped (>=2027-01-08).
+- Next: 0-credit read of confirm rule
+  before any selfaudit edit or commit.
+
+### 2027-01-01 19:44Z / Jan 2 00:44P
+- BUG CONFIRMED (QFH=8af39ec8 LOCKED;
+  recal OFF; MCP=PENDING OFF).
+- qf_selfaudit.py:530 passes obs_start=
+  max(start, created_ms) [+1.9-3.9s lag]
+  to qf_invalidation.py:40, which tests
+  stamps >= int(start_ms) (bar OPEN!).
+- Drops on ALL normal on-time plans:
+  1h: drops 1h bar + 1st 15m bar;
+  4h: drops 4h bar + 1st 1h bar;
+  1d: drops 00-04Z 1h/4h bars;
+  1w: drops ALL Monday 1d bars;
+  1M: Mon-1st months drop 1st 1w bar
+  (id=768 opened Fri Jan1 = safe).
+- Explains 4h id=753 (-$727<InvA,
+  InvHeld=T) + 1h id=424,595.
+- Streamlit booted :::8501 cleanly
+  (19:36Z); browser UI still UNVER.
+- Next: check lock json + call sites,
+  then human-approved minimal fix
+  (close_ms > start_ms vs start).
+  HOLD commits until reviewed.
+
+### 2027-01-01 19:47Z / Jan 2 00:47P
+- ALL 5 EVAL CALLERS AUDITED (RO).
+- LOCKED: qf_horizons.py (8af39ec8) +
+  quant_forecast.py (already floors
+  created_ms % HOUR_MS at L610!).
+- NOT locked: qf_invalidation.py &
+  qf_selfaudit.py (fix stays unlocked).
+- BUG HIT (2 live sites + cascade):
+  1) selfaudit:530 (Sec A grader) ->
+     also cascades to a_breach_ms,
+     target_hit_ms, Sec B (L650-668).
+  2) selfaudit:1639 & 1656 (LIVE
+     monitor + alerts + observed!).
+- CLEAN: selfaudit:894 (uses opened),
+  quant_forecast:608 (floors HOUR_MS).
+- Recal OFF (0/5); MCP=PENDING OFF.
+- Next: Hammad approve small grace
+  helper in qf_selfaudit.py + RO flip
+  count + pytest. NO DB writes yet.
+
+### 2027-01-01 20:04Z / Jan 2 01:04P
+- PATCH STAGED (UNCOMMITTED); LOCK
+  QFH=8af39ec8 OK; recal OFF (0/5).
+- Edited ONLY core/qf_selfaudit.py
+  (+16/-5) + test_qf_audit_policy.py
+  (+251/-0). MCP=PENDING OFF.
+- Lag v0 (Dec19+): p50 2-3.9s; >60s:
+  1h=7 (5 at 61.9-63.3s), 4h=1 (701
+  63.3s), 1d=1 (428 3362s), 1w/1M=0.
+- RO SHADOW FLIPS (0 A_tgt flips!):
+  1h(331): 5 Inv T->F (424,595) ->94.0%
+  4h(82):  2 Inv T->F (753)     ->89.0%
+  1d(12/13): 0 flips (1 unplayed).
+- TESTS: policy 12 PASS; broad 228P/
+  1F (test_worker_rebuilds_an_
+  unavailable_current_horizon: v0!=1).
+- Next: 0-credit diff + worker test
+  triage -> decide commit & 60s grace.
+
+### 2027-01-01 20:06Z / Jan 2 01:06P
+- DIFF REVIEW PASS (READY TO COMMIT).
+- core/qf_selfaudit.py +16/-5 clean:
+  helper L316-322; L539/1649/1664.
+- Lock untouched: QFH=8af39ec8;
+  quant_forecast/qf_invalidation clean.
+- test_worker fail CLEARED unrelated:
+  L1348/1356 anchored-v0 guard blocks
+  overwrite of legacy_unverified v0.
+  Track as separate old test debt.
+- Keep grace=60s strict for now (6
+  rows 61.9-63.3s watch item).
+- Commit1: selfaudit + audit_policy
+  test + MEMORY + APPNOTES only.
+- Exclude app.py, config/, weekly_*,
+  DASHBOARD_*, Dec29 scripts, Papu.

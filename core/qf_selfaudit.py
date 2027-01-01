@@ -313,6 +313,15 @@ def _horizon_plan_issue(payload: dict, window_open_ms: int,
     return None
 
 
+def _effective_observation_start(
+        window_open_ms: int, created_ms: int | None,
+        grace_ms: int = 60_000) -> int:
+    opened = int(window_open_ms)
+    if created_ms is None or int(created_ms) <= opened + int(grace_ms):
+        return opened
+    return max(opened, int(created_ms))
+
+
 def cleanup_broken_audit_rows(store) -> int:
     """Supersede broken legacy plans without changing frozen calibration."""
     if store is None:
@@ -527,7 +536,8 @@ def grade_horizon_forecast(row: dict, frames: dict) -> dict | None:
         or payload.get("invalidation") or {}
     )
     from core import qf_invalidation
-    observation_start = max(start, int(row.get("created_ms") or start))
+    observation_start = _effective_observation_start(
+        start, row.get("created_ms"))
     invalidation_a_result = qf_invalidation.evaluate(
         horizon, invalidation_a, frames, observation_start, close, close)
     hard_invalidation_breached = invalidation_a_result["breached"]
@@ -1636,8 +1646,8 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
     closed_observed = None
     if candles is not None and not candles.empty:
         ts = candles["timestamp"].astype("int64")
-        created = max(int(row["window_open_ms"]),
-                      int(row.get("created_ms") or row["window_open_ms"]))
+        created = _effective_observation_start(
+            row["window_open_ms"], row.get("created_ms"))
         observed = candles[(ts >= created) & (
             ts < min(int(now_ms), int(row["window_close_ms"])))]
         observed = observed[
@@ -1651,10 +1661,11 @@ def monitor_horizon_plan(store, m, horizon: str, now_ms: int,
     def first_close_breach(levels: dict, earliest_ms: int | None = None):
         from core import qf_invalidation
 
+        observation_start = _effective_observation_start(
+            row["window_open_ms"], row.get("created_ms"))
         evaluation = qf_invalidation.evaluate(
             horizon, levels, frames,
-            max(int(row["window_open_ms"]), int(row.get("created_ms") or 0),
-                int(earliest_ms or 0)),
+            max(observation_start, int(earliest_ms or 0)),
             int(now_ms), int(row["window_close_ms"]))
         return evaluation if evaluation["breached"] else None
 
